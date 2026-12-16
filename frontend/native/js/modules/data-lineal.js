@@ -1,6 +1,6 @@
 import { bindAgent, unbindAgent } from '../services/agent.js'
 import { button, dataTable, element, feedback, field, selectInput, textInput } from '../core/dom.js'
-import { clearActiveAnalysis, clearActiveDataset, getActiveDataset, setActiveDataset } from '../services/active-dataset.js'
+import { clearActiveAnalysis, clearActiveDataset, getActiveDataset, getDatasetOwner, setActiveDataset } from '../services/active-dataset.js'
 import { getActiveCompanyId } from '../services/active-company.js'
 import { downloadFile, requestApi, uploadFile } from '../services/api-client.js'
 import { navigate } from '../core/router.js'
@@ -31,8 +31,11 @@ function emptyState() {
   return {
     file: null,
     fileDatasetId: '',
+    attempt: null,
+    notice: '',
     accessToken: '',
     companyId: getActiveCompanyId(),
+    owner: getDatasetOwner(),
     sources: null,
     dataset: null,
     pageData: null,
@@ -53,9 +56,27 @@ function emptyState() {
 
 let state = emptyState()
 
-function deleteDataset(datasetId, token) {
-  if (!datasetId || !token) return Promise.resolve()
-  return requestApi(`/api/v1/data/${encodeURIComponent(datasetId)}`, { method: 'DELETE', token })
+function inScope(current) {
+  return state === current && current.companyId === getActiveCompanyId() && current.owner === getDatasetOwner()
+}
+
+async function deleteDataset(datasetId, { accessToken: token, companyId }) {
+  if (!token) throw new Error('Sesión no disponible.')
+  const result = await requestApi(`/api/v1/data/${encodeURIComponent(datasetId)}`, {
+    method: 'DELETE', token, companyId, headers: { Prefer: 'return=representation' },
+  })
+  if (result?.status === 'pending') return 'El servidor liberará la fuente al finalizar las operaciones activas.'
+  if (result?.status === 'absent') return 'Esta fuente ya no está disponible en el contexto actual.'
+  if (result?.status === 'deleted') return 'El servidor confirmó la eliminación de la fuente.'
+  throw new Error('Respuesta de eliminación desconocida.')
+}
+
+function forgetSource(current, id) {
+  clearActiveDataset(id)
+  current.dataset = null
+  current.pageData = null
+  current.fileDatasetId = ''
+  current.sources = null
 }
 
 function heading() {
@@ -97,13 +118,19 @@ function startQuery(container, page = state.page, { preserveSearchFocus = false 
         body: { dataset_id: current.dataset.dataset_id, search: current.search, page: current.page, page_size: PAGE_SIZE },
         signal: controller.signal,
       })
-      if (state !== current || controller.signal.aborted) return
+      if (!inScope(current) || controller.signal.aborted) return
       current.pageData = result
       current.tableError = ''
     } catch (error) {
-      if (state === current && !controller.signal.aborted) current.tableError = error instanceof Error ? error.message : 'No se pudieron consultar los registros.'
+      if (!inScope(current) || controller.signal.aborted) return
+      if (error.status === 404) {
+        forgetSource(current, current.dataset.dataset_id)
+        current.error = error.message
+      } else {
+        current.tableError = error instanceof Error ? error.message : 'No se pudieron consultar los registros.'
+      }
     } finally {
-      if (state === current && !controller.signal.aborted) {
+      if (inScope(current) && !controller.signal.aborted) {
         current.tableBusy = false
         render(container)
       }
@@ -126,7 +153,16 @@ async function submitFile(container, event) {
     render(container)
     return
   }
-  if (current.busy || current.hydrating || current.companyId !== getActiveCompanyId()) return
+  if (current.busy || current.hydrating || !inScope(current)) return
+  current.notice = ''
+  const previous = current.dataset?.dataset_id
+  if (previous && current.fileDatasetId === previous && current.headerRow === current.dataset.header_row &&
+      current.sheet === (current.dataset.selected_sheet ?? '')) {
+    startQuery(container, 1)
+    return
+  }
+  const settings = JSON.stringify([previous, current.headerRow, current.sheet])
+  if (current.attempt?.settings !== settings) current.attempt = { settings, id: crypto.randomUUID() }
   current.queryController?.abort()
   window.clearTimeout(current.queryTimer)
   current.tableBusy = false
@@ -136,11 +172,17 @@ async function submitFile(container, event) {
   try {
     const result = await uploadFile('/api/v1/data/preview', current.file, {
       company_id: current.companyId,
-      replace_dataset_id: current.dataset?.dataset_id,
+      import_id: current.attempt.id,
+      replace_dataset_id: previous,
       header_row: current.headerRow,
       ...(current.sheet ? { sheet: current.sheet } : {}),
     }, current.accessToken)
-    if (state !== current || current.companyId !== getActiveCompanyId()) return
+    if (!inScope(current)) {
+      // Use the original bearer and company even if the user switched contexts mid-upload.
+      await deleteDataset(result.dataset_id, current)
+      return
+    }
+    current.attempt = null
     current.dataset = { ...result, company_id: current.companyId }
     current.fileDatasetId = result.dataset_id
     setActiveDataset(current.dataset)
@@ -160,32 +202,39 @@ async function submitFile(container, event) {
     render(container)
     startQuery(container, 1)
   } catch (error) {
-    if (state !== current) return
+    if (!inScope(current)) return
     current.error = error instanceof Error ? error.message : 'No se pudo procesar el archivo.'
     if (error.status === 404 && current.dataset) {
-      clearActiveDataset(current.dataset.dataset_id)
-      current.dataset = null
-      current.pageData = null
+      forgetSource(current, current.dataset.dataset_id)
+      current.attempt = null
       current.error += ' Pulsa Analizar archivo para repetir la carga.'
     }
   } finally {
-    if (state === current) {
-      current.busy = false
-      render(container)
-    }
+    current.busy = false
+    if (inScope(current)) render(container)
   }
 }
 
 async function clearFile(container, datasetId = state.dataset?.dataset_id) {
   const current = state
-  if (current.busy || current.companyId !== getActiveCompanyId()) return
+  if (current.busy || current.hydrating || !inScope(current)) return
   current.busy = true
   current.error = ''
   render(container)
   try {
-    await deleteDataset(datasetId, current.accessToken)
-    if (current !== state || current.companyId !== getActiveCompanyId()) return
+    let targetId = datasetId
+    // A lost response may have committed a replacement without delivering its ID.
+    if (current.attempt && datasetId === current.dataset?.dataset_id) {
+      const { sources, processing } = await requestApi('/api/v1/data/sources', { token: current.accessToken })
+      if (!inScope(current)) return
+      if (processing?.includes(current.attempt.id)) throw new Error('La importación sigue en curso.')
+      const committed = sources.find(source => source.import_id === current.attempt.id)
+      if (committed) targetId = committed.dataset_id
+    }
+    const notice = targetId ? await deleteDataset(targetId, current) : ''
+    if (!inScope(current)) return
     if (datasetId && datasetId !== current.dataset?.dataset_id) {
+      current.notice = notice
       clearActiveAnalysis(datasetId)
       current.sources = null
       await showSources(container)
@@ -194,13 +243,13 @@ async function clearFile(container, datasetId = state.dataset?.dataset_id) {
     if (datasetId) clearActiveDataset(datasetId)
     current.queryController?.abort()
     window.clearTimeout(current.queryTimer)
-    state = { ...emptyState(), accessToken: current.accessToken }
+    state = { ...emptyState(), accessToken: current.accessToken, notice }
     render(container)
   } catch {
-    current.error = 'No se pudo confirmar la eliminación. La fuente sigue visible para que puedas reintentar.'
+    current.error = 'No se pudo confirmar la eliminación. Espera a que termine la operación y vuelve a intentarlo.'
   } finally {
     current.busy = false
-    if (state === current) render(container)
+    if (inScope(current)) render(container)
   }
 }
 
@@ -214,7 +263,7 @@ async function showSources(container) {
     current.error = 'No se pudieron consultar tus fuentes activas. Inténtalo de nuevo.'
   } finally {
     current.busy = false
-    if (state === current) render(container)
+    if (inScope(current)) render(container)
   }
 }
 
@@ -282,9 +331,9 @@ async function sendToProjected(container) {
     setActiveDataset({ ...current.dataset, company_id: companyId, source_kind: 'data-lineal', notice })
     navigate(validation.valid ? 'proyectado' : 'configuraciones')
   } catch (error) {
-    if (state === current) current.error = error instanceof Error ? error.message : 'No se pudo validar la fuente para Proyectado.'
+    if (inScope(current)) current.error = error instanceof Error ? error.message : 'No se pudo validar la fuente para Proyectado.'
   } finally {
-    if (state === current) {
+    if (inScope(current)) {
       current.busy = false
       render(container)
     }
@@ -306,9 +355,9 @@ async function exportRows(container) {
       filename: `${baseName}_export.csv`,
     })
   } catch (error) {
-    if (state === current) current.tableError = error instanceof Error ? error.message : 'No se pudo exportar la búsqueda.'
+    if (inScope(current)) current.tableError = error instanceof Error ? error.message : 'No se pudo exportar la búsqueda.'
   } finally {
-    if (state === current) {
+    if (inScope(current)) {
       current.exportBusy = false
       render(container)
     }
@@ -330,6 +379,8 @@ function renderUpload(container) {
   fileInput.disabled = current.busy || current.hydrating
   fileInput.addEventListener('change', () => {
     const selected = fileInput.files?.[0] ?? null
+    state.attempt = null
+    state.notice = ''
     state.file = selected
     state.fileDatasetId = ''
     state.sheet = ''
@@ -360,6 +411,7 @@ function renderUpload(container) {
   form.addEventListener('submit', (event) => { void submitFile(container, event) })
   card.append(cardHeading, form)
   if (current.error) card.append(feedback('error', current.error))
+  else if (current.notice) card.append(feedback('success', current.notice))
   card.append(element('p', 'data-native-privacy', 'La fuente es temporal y privada. Se libera al limpiarla, por inactividad o si el servidor se reinicia.'))
   renderSources(card, container, current)
   container.append(card)
@@ -393,7 +445,16 @@ function renderPreview(container) {
   const dataset = current.dataset
   if (!dataset) {
     const empty = element('section', 'data-native-empty')
-    empty.append(element('span', 'data-native-empty-icon', '▤'), element('h2', '', current.hydrating ? 'Recuperando fuente activa' : 'Sin archivo cargado'), element('p', '', current.hydrating ? 'Se está recuperando la vista previa de la fuente temporal.' : 'Al seleccionar un archivo se mostrarán sus dimensiones, los campos detectados y una muestra real de sus filas.'))
+    let title = 'Sin archivo cargado'
+    let message = 'Selecciona un archivo y pulsa Analizar archivo para ver una muestra.'
+    if (current.hydrating) {
+      title = 'Recuperando fuente activa'
+      message = 'Se está recuperando la vista previa de la fuente temporal.'
+    } else if (current.file) {
+      title = current.attempt ? 'Importación sin confirmar' : 'Archivo seleccionado'
+      message = current.error ? 'Consulta tus fuentes en memoria antes de reintentar.' : current.file.name
+    }
+    empty.append(element('span', 'data-native-empty-icon', '▤'), element('h2', '', title), element('p', '', message))
     container.append(empty)
     return
   }
@@ -471,7 +532,7 @@ async function restoreActiveDataset(container, accessToken, source) {
   render(container)
   try {
     const result = await requestApi(`/api/v1/data/metadata/${encodeURIComponent(source.dataset_id)}`, { token: accessToken })
-    if (state !== current || getActiveDataset()?.dataset_id !== source.dataset_id) return
+    if (!inScope(current) || getActiveDataset()?.dataset_id !== source.dataset_id) return
     current.dataset = {
       ...result,
       version: source.version, company_id: source.company_id,
@@ -481,8 +542,8 @@ async function restoreActiveDataset(container, accessToken, source) {
     }
     current.file = null
     current.fileDatasetId = ''
-    current.sheet = result.selected_sheet ?? ''
-    current.headerRow = result.header_row
+    current.sheet = current.dataset.selected_sheet ?? ''
+    current.headerRow = current.dataset.header_row
     current.page = 1
     current.pageData = {
       records: result.preview.slice(0, PAGE_SIZE),
@@ -492,12 +553,12 @@ async function restoreActiveDataset(container, accessToken, source) {
       total_pages: Math.ceil(result.rows / PAGE_SIZE),
     }
   } catch (error) {
-    if (state === current) {
+    if (inScope(current)) {
       current.error = error instanceof Error ? error.message : 'No se pudo recuperar la fuente temporal.'
-      if (error.status === 404) clearActiveDataset(source.dataset_id)
+      if (error.status === 404) forgetSource(current, source.dataset_id)
     }
   } finally {
-    if (state === current) {
+    if (inScope(current)) {
       current.hydrating = false
       render(container)
     }
@@ -513,7 +574,7 @@ export function renderDataLineal(container, accessToken) {
       }
     }
   })
-  if (state.companyId !== getActiveCompanyId() || (state.accessToken && state.accessToken !== accessToken)) {
+  if (!inScope(state) || (state.accessToken && state.accessToken !== accessToken)) {
     state.queryController?.abort()
     window.clearTimeout(state.queryTimer)
     state = emptyState()

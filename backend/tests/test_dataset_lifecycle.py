@@ -282,3 +282,87 @@ def test_logout_defers_sql_engine_disposal_until_active_query_finishes():
                 pass
 
     assert connection_id not in connection_store._connections
+
+
+def test_import_retry_after_replacement_and_scoped_delete(monkeypatch):
+    from uuid import uuid4
+
+    user = {"id": "me"}
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
+    monkeypatch.setattr(dataset_access, "verify_projected_company", lambda *_: None)
+    old = store.create_data_session("me", "old.csv", frame(), "a")
+    fields = {"company_id": "a", "replace_dataset_id": old, "import_id": str(uuid4())}
+    headers = {"X-AREX-Company": "a", "Prefer": "return=representation"}
+    with TestClient(app) as client:
+        def upload(value=1):
+            return client.post("/api/v1/data/preview", headers=headers, data=fields,
+                               files={"file": ("data.csv", f"SKU,Qty\na,{value}\n".encode())})
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = list(pool.map(upload, [1, 1]))
+        assert first.status_code == second.status_code == 200
+        key = first.json()["dataset_id"]
+        assert second.json()["dataset_id"] == upload().json()["dataset_id"] == key
+        assert upload(2).status_code == 409
+        assert list(store._sessions) == [key]
+        path = "/api/v1/data/" + key
+        assert client.delete(path, headers={**headers, "X-AREX-Company": "b"}).json() == {"status": "absent"}
+        user["id"] = "other"
+        assert client.delete(path, headers=headers).json() == {"status": "absent"}
+        user["id"] = "me"
+        with store.pin_data_session(key, "me", company_id="a"):
+            for _ in range(2):
+                response = client.delete(path, headers=headers)
+                assert response.status_code == 202 and response.json()["status"] == "pending"
+            assert client.get("/api/v1/data/metadata/" + key, headers=headers).status_code == 404
+            usage = client.get("/api/v1/data/sources", headers=headers).json()["metrics"]
+            assert usage["pending_source_count"] == 1
+            assert usage["pending_memory_bytes"] == usage["user_memory_bytes"] > 0
+        assert not store._sessions
+        assert client.delete(path, headers=headers).json() == {"status": "absent"}
+
+
+def test_failed_session_construction_preserves_eviction_candidates(monkeypatch):
+    monkeypatch.setattr(store, "MAX_USER_DATASETS", 1)
+    first = store.create_data_session("me", "old.csv", frame())
+
+    def fail(**kwargs):
+        raise MemoryError()
+
+    monkeypatch.setattr(store, "DataSession", fail)
+    with pytest.raises(MemoryError):
+        store.create_data_session("me", "new.csv", frame())
+    assert list(store._sessions) == [first]
+
+
+def test_logout_during_parsing_cancels_only_owned_uploads():
+    with store.track_upload("me", "a", "request"):
+        with store.dataset_scope(lambda _: "a"):
+            assert store.source_snapshot("me")["processing"] == ["request"]
+            assert store.source_snapshot("other")["processing"] == []
+        store.delete_owner_data_sessions("other")
+        with store.track_upload("other", None, "second"):
+            store.delete_owner_data_sessions("me")
+            other = store.create_data_session("other", "ok.csv", frame())
+        with pytest.raises(store.DataSessionError, match="cerró"):
+            store.create_data_session("me", "late.csv", frame(), "a")
+    assert not store._uploads
+    assert list(store._sessions) == [other]
+
+
+def test_export_disconnect_before_first_chunk_releases_pending_source():
+    import asyncio
+
+    from backend.api.routes.data import export_data
+    from backend.schemas.data_lineal import DataExportRequest
+
+    key = store.create_data_session("me", "data.csv", frame())
+    response = export_data(DataExportRequest(dataset_id=key), company_id=None, current_user={"id": "me"})
+    assert store.request_data_deletion(key, "me") == "pending"
+
+    async def disconnect(message):
+        raise RuntimeError("disconnected")
+
+    with pytest.raises(RuntimeError, match="disconnected"):
+        asyncio.run(response({"type": "http", "asgi": {"spec_version": "2.4"}}, None, disconnect))
+    assert not store._sessions

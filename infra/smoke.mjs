@@ -15,6 +15,7 @@ while (Date.now() < deadline) {
 }
 for (const [path, pattern] of [
   ['/api/v1/health?probe=1', /"status":"ok"/],
+  ['/js/modules/data-lineal.js', /import_id:/],
   ['/', /id="app"/],
   ['/css/base/base.css', /\{/],
   ['/js/core/app.js', /import/],
@@ -23,6 +24,10 @@ for (const [path, pattern] of [
 ]) {
   const response = await fetch(base + path, {signal: AbortSignal.timeout(65000)})
   assert.equal(response.status, 200, path)
+  if (path.startsWith('/api/v1/health')) assert.equal(response.headers.get('x-arex-data-protocol'), 'import-v2')
+  if (base.endsWith(':8787') && path.startsWith('/api/v1/health')) {
+    assert.equal(response.headers.get('x-arex-worker-protocol'), 'import-v2')
+  }
   if (base.endsWith(':8787')) assert.match(response.headers.get('cache-control'), /private, no-store/)
   const text = await response.text()
   if (pattern) assert.ok(pattern.test(text), path)

@@ -26,6 +26,8 @@ def test_excel_restore_replace_and_cleanup(monkeypatch):
     book = BytesIO()
     frame.to_excel(book, index=False)
     block_delete = False
+    previews = []
+    lose_response = False
 
     def handle(route):
         request = route.request
@@ -34,10 +36,15 @@ def test_excel_restore_replace_and_cleanup(monkeypatch):
             return route.abort()
         if url.path.startswith("/api/"):
             assert request.headers.get("x-arex-company") == "company"
+            if url.path.endswith("/preview"):
+                previews.append(request.url)
             if block_delete and request.method == "DELETE":
                 return route.fulfill(status=503, json={"detail": "offline"})
             result = client.request(request.method, url.path, content=request.post_data_buffer,
                                     headers=request.headers)
+            if lose_response and url.path.endswith("/preview"):
+                assert result.status_code == 200
+                return route.abort()
             return route.fulfill(status=result.status_code, body=result.content,
                                  content_type=result.headers.get("content-type"))
         if url.path.startswith("/js/"):
@@ -68,8 +75,15 @@ def test_excel_restore_replace_and_cleanup(monkeypatch):
                 "name": name, "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 "buffer": book.getvalue(),
             })
+            before = len(previews)
+            page.locator('[name="header-row"]').fill("1")
+            assert len(previews) == before
             page.click("button[type=submit]")
             page.get_by_role("heading", name=name).wait_for()
+            page.locator('select[name="sheet"]').dispatch_event("change")
+            page.click("button[type=submit]")
+            page.wait_for_function("() => !document.querySelector('button[type=submit]').disabled")
+            assert len(previews) == before + 1
             assert len(store._sessions) == 2
             page.reload()
             mount()
@@ -100,5 +114,35 @@ def test_excel_restore_replace_and_cleanup(monkeypatch):
         block_delete = False
         page.get_by_role("button", name="Limpiar", exact=True).click()
         page.get_by_text("Sin archivo cargado", exact=True).wait_for()
+        assert not store._sessions
+        lose_response = True
+        page.locator('input[type=file]').set_input_files({
+            "name": "lost.xlsx", "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "buffer": book.getvalue(),
+        })
+        page.click("button[type=submit]")
+        page.get_by_role("alert").wait_for()
+        page.get_by_text("Importación sin confirmar", exact=True).wait_for()
+        assert len(store._sessions) == 1
+        page.get_by_role("button", name="Limpiar", exact=True).click()
+        page.get_by_text("El servidor confirmó", exact=False).wait_for()
+        assert not store._sessions
+        lose_response = False
+        page.evaluate("""async () => {
+          const {setActiveCompanyId} = await import('/js/services/active-company.js')
+          const send = window.fetch
+          window.fetch = async (...args) => {
+            const response = await send(...args)
+            if (response.url.endsWith('/preview')) setActiveCompanyId('different')
+            return response
+          }
+        }""")
+        page.locator('input[type=file]').set_input_files({
+            "name": "switch.xlsx", "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "buffer": book.getvalue(),
+        })
+        with page.expect_response(lambda r: r.request.method == "DELETE") as cleanup:
+            page.click("button[type=submit]")
+        assert cleanup.value.json() == {"status": "deleted"}
         assert not store._sessions
         browser.close()

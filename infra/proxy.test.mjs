@@ -39,6 +39,13 @@ test('single target, multipart bytes, query, auth and incremental SSE', async ()
   await writer.close()
 })
 
+test('health distinguishes the Worker from an older running container', async () => {
+  const env = { AREX: { getByName: () => ({ fetch: async () => new Response('ok') }) } }
+  const response = await proxy(new Request('https://example.org/api/v1/health'), env)
+  assert.equal(response.headers.get('x-arex-worker-protocol'), 'import-v2')
+  assert.equal(response.headers.has('x-arex-data-protocol'), false)
+})
+
 test('upstream errors do not leak details', async () => {
   const response = await proxy(new Request('https://example.org/'), {})
   assert.equal(response.status, 503)

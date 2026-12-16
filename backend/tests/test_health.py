@@ -7,6 +7,7 @@ def test_health_endpoint_reports_api_availability() -> None:
     response = TestClient(app).get("/api/v1/health")
 
     assert response.status_code == 200
+    assert response.headers["X-AREX-Data-Protocol"] == "import-v2"
     assert response.json() == {
         "status": "ok",
         "service": "arex-api",

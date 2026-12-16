@@ -448,6 +448,18 @@ def publish_integration_result(integration_id: str, owner_id: str) -> dict:
         if session.result is None:
             raise IntegrationSessionError("Ejecuta la integración antes de publicar su resultado.", 409)
         filename = f"{session.result_filename}.csv"
+        dataframe = session.result
+        payload = {
+            "filename": filename,
+            "rows": len(dataframe),
+            "columns": [str(column) for column in dataframe.columns],
+            "mapping": detectar_mapeo([str(column) for column in dataframe.columns]),
+            "preview": json.loads(dataframe.head(100).to_json(orient="records", date_format="iso", force_ascii=False)),
+            "sheets": [],
+            "selected_sheet": None,
+            "header_row": 1,
+            "preview_limit": 100,
+        }
         try:
             try:
                 dataset_id = create_data_session(
@@ -461,19 +473,7 @@ def publish_integration_result(integration_id: str, owner_id: str) -> dict:
         except DataSessionError as exc:
             raise IntegrationSessionError(exc.detail, exc.status_code) from exc
         session.published_dataset_id = dataset_id
-        dataframe = session.result
-        return {
-            "dataset_id": dataset_id,
-            "filename": filename,
-            "rows": len(dataframe),
-            "columns": [str(column) for column in dataframe.columns],
-            "mapping": detectar_mapeo([str(column) for column in dataframe.columns]),
-            "preview": json.loads(dataframe.head(100).to_json(orient="records", date_format="iso", force_ascii=False)),
-            "sheets": [],
-            "selected_sheet": None,
-            "header_row": 1,
-            "preview_limit": 100,
-        }
+        return {**payload, "dataset_id": dataset_id}
 
 
 def export_integration_result(integration_id: str, owner_id: str, file_format: str) -> tuple[bytes, str, str]:

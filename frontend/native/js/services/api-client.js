@@ -17,22 +17,21 @@ async function responseError(response) {
   return Object.assign(new Error(detail), { status: response.status })
 }
 
-function makeHeaders(token, headers, hasJsonBody) {
+function makeHeaders(token, headers, hasJsonBody, company = getActiveCompanyId()) {
   const result = new Headers(headers)
   if (hasJsonBody && !result.has('Content-Type')) result.set('Content-Type', 'application/json')
   if (token) {
     result.set('Authorization', `Bearer ${token}`)
-    const company = getActiveCompanyId()
     if (company) result.set('X-AREX-Company', company)
   }
   return result
 }
 
-async function fetchResponse(path, { method = 'GET', token, body, headers, signal } = {}) {
+async function fetchResponse(path, { method = 'GET', token, body, headers, signal, companyId } = {}) {
   const hasBody = body !== undefined
   const response = await fetch(apiUrl(path), {
     method,
-    headers: makeHeaders(token, headers, hasBody && !(body instanceof FormData)),
+    headers: makeHeaders(token, headers, hasBody && !(body instanceof FormData), companyId),
     body: hasBody ? (body instanceof FormData ? body : JSON.stringify(body)) : undefined,
     credentials: 'omit',
     signal,

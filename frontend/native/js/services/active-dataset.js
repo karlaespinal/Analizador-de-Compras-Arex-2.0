@@ -6,6 +6,10 @@ let analysisKey
 let activeSource
 let activeAnalysis
 
+export function getDatasetOwner() {
+  return owner
+}
+
 export function setDatasetOwner(userId) {
   if (owner === userId) return
   owner = userId

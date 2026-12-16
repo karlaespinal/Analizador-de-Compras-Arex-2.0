@@ -6,6 +6,8 @@ import test from 'node:test'
 const panel = {
   AREX_CONCURRENCY: '23',
   AREX_DATA_CACHE_MIB: '512',
+  AREX_DATA_USER_MIB: '128',
+  AREX_DATA_COMPANY_MIB: '256',
   AREX_DATA_IDLE_MINUTES: '20',
   SUPABASE_URL: 'https://example.invalid',
   SUPABASE_ANON_KEY: 'sb_publishable_' + 'test',

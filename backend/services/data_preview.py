@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 from io import BytesIO
 from zipfile import BadZipFile, ZipFile
 
 import pandas as pd
 
 from core.carga import detectar_mapeo, leer_archivo, listar_hojas
+from backend.schemas.data_preview import DataPreviewResponse
 from backend.services.data_sessions import create_data_session
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
@@ -87,6 +89,7 @@ def crear_vista_previa(
     owner_id: str | None = None,
     company_id: str | None = None,
     replace_dataset_id: str | None = None,
+    import_id: str | None = None,
 ) -> dict:
     """Construye la vista previa antes de sustituir la fuente temporal."""
     safe_filename, sheets, selected_sheet, dataframe = cargar_dataframe_temporal(
@@ -116,7 +119,15 @@ def crear_vista_previa(
         "preview_limit": PREVIEW_ROWS,
     }
     if owner_id:
+        # Validate the wire representation before committing a destructive replacement.
+        DataPreviewResponse(**{**payload, "dataset_id": "pending"}).model_dump_json()
+        digest = None
+        if import_id:
+            fingerprint = sha256(content)
+            fingerprint.update(json.dumps([safe_filename, sheet, header_row, replace_dataset_id]).encode())
+            digest = fingerprint.digest()
         payload["dataset_id"] = create_data_session(
             owner_id, safe_filename, dataframe, company_id, replace_dataset_id=replace_dataset_id,
+            import_id=import_id, import_digest=digest,
         )
     return payload

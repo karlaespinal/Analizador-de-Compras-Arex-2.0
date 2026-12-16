@@ -1,6 +1,7 @@
 """Punto de entrada FastAPI para AREX 2.0."""
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
@@ -31,10 +32,12 @@ FRONTEND_DIR = Path(__file__).resolve().parents[1] / "frontend" / "native"
 
 
 def _purge_temporary_resources() -> None:
-    purge_expired_sessions()
-    purge_expired_integration_sessions()
-    purge_expired_projected_results()
-    purge_expired_connections()
+    for purge in (purge_expired_sessions, purge_expired_integration_sessions,
+                  purge_expired_projected_results, purge_expired_connections):
+        try:
+            purge()
+        except Exception:
+            logging.getLogger(__name__).exception("Error en limpieza temporal %s", purge.__name__)
 
 
 @asynccontextmanager

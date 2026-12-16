@@ -83,11 +83,39 @@ class DataSession:
     active_operations: int = 0
     stream_pins: int = 0
     pending_delete: bool = False
+    import_id: str | None = None
+    import_digest: bytes | None = None
     operation_lock: RLock = field(default_factory=RLock, repr=False, compare=False)
 
 
 _sessions: OrderedDict[str, DataSession] = OrderedDict()
 _lock = RLock()
+
+
+@dataclass(eq=False)
+class PendingUpload:
+    owner_id: str
+    company_id: str | None
+    import_id: str | None
+    cancelled: bool = False
+
+
+_uploads: set[PendingUpload] = set()
+_current_upload: ContextVar[PendingUpload | None] = ContextVar("current_upload", default=None)
+
+
+@contextmanager
+def track_upload(owner_id: str, company_id: str | None, import_id: str | None):
+    upload = PendingUpload(owner_id, company_id, import_id)
+    with _lock:
+        _uploads.add(upload)
+    token = _current_upload.set(upload)
+    try:
+        yield
+    finally:
+        _current_upload.reset(token)
+        with _lock:
+            _uploads.discard(upload)
 
 
 def _cached_memory_bytes() -> int:
@@ -150,7 +178,6 @@ def _matches(
     return bool(
         session and (
             not session.pending_delete
-            or session.stream_pins > 0
             or session.dataset_id in _active_data_sessions.get()
         ) and session.owner_id == owner
         and (not enforce_company or session.company_id == company)
@@ -263,6 +290,7 @@ def _plan_evictions(
             if victim:
                 break
         if victim is None:
+            _log_metrics_locked("rejected_" + violations[0])
             raise _capacity_error(violations[0])
         remaining.remove(victim)
         victims.append(victim)
@@ -271,6 +299,7 @@ def _plan_evictions(
 def create_data_session(
     owner_id: str, filename: str, dataframe: pd.DataFrame, company_id: str | None = None,
     *, replace_dataset_id: str | None = None,
+    import_id: str | None = None, import_digest: bytes | None = None,
 ) -> str:
     """Commit a validated upload under a new ID, crediting only its own previous source."""
     authorize = _scope.get()
@@ -286,6 +315,18 @@ def create_data_session(
         expired = _purge_expired_locked(monotonic())
         if expired:
             _log_metrics_locked("expired", expired)
+        upload = _current_upload.get()
+        if upload and upload.cancelled:
+            raise DataSessionError("La sesión se cerró durante la carga.", 409)
+        # A retry can arrive after the original replacement consumed its old ID.
+        # Keep the key on the source itself so TTL, LRU and deletion also forget it.
+        if import_id:
+            for item in _sessions.values():
+                if (item.owner_id, item.company_id, item.import_id) != (owner_id, company_id, import_id):
+                    continue
+                if item.import_digest != import_digest or item.pending_delete or item.edit_version:
+                    raise DataSessionError("La importación cambió o está en proceso de eliminación.", 409)
+                return item.dataset_id
         previous = _sessions.get(replace_dataset_id) if replace_dataset_id else None
         if replace_dataset_id and (
             not previous or previous.pending_delete
@@ -306,13 +347,15 @@ def create_data_session(
             added_memory=memory_bytes,
             protected_ids=set(),
         )
-        for victim in victims:
-            _sessions.pop(victim.dataset_id, None)
         dataset_id = str(uuid4())
-        _sessions[dataset_id] = DataSession(
+        session = DataSession(
+            import_id=import_id, import_digest=import_digest,
             dataset_id=dataset_id, owner_id=owner_id, company_id=company_id,
             filename=filename, dataframe=dataframe, memory_bytes=memory_bytes,
         )
+        _sessions[dataset_id] = session
+        for victim in victims:
+            _sessions.pop(victim.dataset_id, None)
         if previous:
             del _sessions[previous.dataset_id]
         _log_metrics_locked("created", len(victims) + int(previous is not None))
@@ -328,11 +371,24 @@ def list_data_sessions(owner_id: str) -> list[dict]:
         if expired:
             _log_metrics_locked("expired", expired)
         return [
-            {"dataset_id": item.dataset_id, "filename": item.filename,
+            {"dataset_id": item.dataset_id, "filename": item.filename, "import_id": item.import_id,
              "memory_bytes": item.memory_bytes, "idle_seconds": int(monotonic() - item.last_used)}
             for item in _sessions.values()
             if not item.pending_delete and _matches(item, owner_id, company, enforce_company=authorize is not None)
         ]
+
+
+def source_snapshot(owner_id: str) -> dict:
+    authorize = _scope.get()
+    company = authorize(owner_id) if authorize else None
+    with _lock:
+        return {
+            "sources": list_data_sessions(owner_id),
+            "idle_minutes": IDLE_SECONDS // 60,
+            "metrics": data_session_usage(owner_id),
+            "processing": [item.import_id for item in _uploads
+                           if item.owner_id == owner_id and item.company_id == company and item.import_id],
+        }
 
 
 def data_session_usage(owner_id: str) -> dict[str, int | None]:
@@ -500,7 +556,11 @@ def update_data_session_frames(
 
 
 def delete_data_session(dataset_id: str, owner_id: str, *, company_id=_UNSET) -> bool:
-    """Elimina la carga temporal únicamente si pertenece al usuario autenticado."""
+    return request_data_deletion(dataset_id, owner_id, company_id=company_id) != "absent"
+
+
+def request_data_deletion(dataset_id: str, owner_id: str, *, company_id=_UNSET) -> str:
+    """Report the outcome under the same lock, without revealing other scopes."""
     authorize = _scope.get()
     if company_id is _UNSET:
         company = authorize(owner_id) if authorize else None
@@ -510,19 +570,22 @@ def delete_data_session(dataset_id: str, owner_id: str, *, company_id=_UNSET) ->
         enforce_company = True
     with _lock:
         session = _sessions.get(dataset_id)
-        if not _matches(session, owner_id, company, enforce_company=enforce_company):
-            return False
+        if not session or session.owner_id != owner_id or (enforce_company and session.company_id != company):
+            return "absent"
         if session.active_operations:
             session.pending_delete = True
         else:
             _sessions.pop(dataset_id, None)
         _log_metrics_locked("delete_requested", int(not session.active_operations))
-        return True
+        return "pending" if session.active_operations else "deleted"
 
 
 def delete_owner_data_sessions(owner_id: str) -> int:
     """Solicita la liberación de todas las fuentes del usuario al cerrar sesión."""
     with _lock:
+        for upload in _uploads:
+            if upload.owner_id == owner_id:
+                upload.cancelled = True
         targets = [item for item in _sessions.values() if item.owner_id == owner_id]
         removed = 0
         for session in targets:

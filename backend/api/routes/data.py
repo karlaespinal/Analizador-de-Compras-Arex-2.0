@@ -2,12 +2,12 @@
 
 import json
 import re
-from threading import BoundedSemaphore, Lock
+from threading import BoundedSemaphore
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi import Header
-from fastapi.responses import StreamingResponse
-from starlette.background import BackgroundTask
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from backend.schemas.data_editor import DataEditorRequest, DataEditorResponse, DataEditorVersionRequest
 from backend.schemas.data_lineal import DataExportRequest, DataQueryRequest, DataQueryResponse
@@ -28,13 +28,12 @@ from backend.services.related_tables import delete_owner_connections
 from backend.services.data_sessions import (
     DataSessionError,
     access_data_session,
-    data_session_usage,
-    delete_data_session,
+    source_snapshot,
+    request_data_deletion,
     delete_owner_data_sessions,
     matching_row_positions,
-    list_data_sessions,
+    track_upload,
     pin_data_session,
-    IDLE_SECONDS,
 )
 from core.carga import detectar_mapeo
 
@@ -55,6 +54,7 @@ def upload_data_preview(
     file: UploadFile = File(...),
     company_id: str | None = Form(default=None),
     replace_dataset_id: str | None = Form(default=None),
+    import_id: UUID | None = Form(default=None),
     sheet: str | None = Form(default=None),
     header_row: int = Form(default=1, ge=1, le=50),
     current_user: dict[str, str] = Depends(get_current_user),
@@ -64,15 +64,18 @@ def upload_data_preview(
         file.file.close()
         raise HTTPException(503, "Hay dos archivos en proceso. Inténtalo de nuevo en unos segundos.")
     try:
-        payload = crear_vista_previa(
-            replace_dataset_id=replace_dataset_id,
-            company_id=company_id,
-            filename=file.filename or "",
-            content=file.file.read(20 * 1024 * 1024 + 1),
-            sheet=sheet,
-            header_row=header_row,
-            owner_id=current_user["id"],
-        )
+        key = str(import_id) if import_id else None
+        with track_upload(current_user["id"], company_id, key):
+            payload = crear_vista_previa(
+                replace_dataset_id=replace_dataset_id,
+                import_id=key,
+                company_id=company_id,
+                filename=file.filename or "",
+                content=file.file.read(20 * 1024 * 1024 + 1),
+                sheet=sheet,
+                header_row=header_row,
+                owner_id=current_user["id"],
+            )
     except (DataPreviewError, DataSessionError) as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     finally:
@@ -83,11 +86,7 @@ def upload_data_preview(
 
 @router.get("/sources")
 def active_sources(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
-    return {
-        "sources": list_data_sessions(current_user["id"]),
-        "idle_minutes": IDLE_SECONDS // 60,
-        "metrics": data_session_usage(current_user["id"]),
-    }
+    return source_snapshot(current_user["id"])
 
 
 @router.delete("/sources", status_code=204)
@@ -141,6 +140,7 @@ def read_data_metadata(
             preview = json.loads(dataframe.head(100).to_json(orient="records", date_format="iso", force_ascii=False))
             return DataPreviewResponse(
                 dataset_id=session.dataset_id,
+                version=session.edit_version,
                 filename=session.filename,
                 rows=len(dataframe),
                 columns=[str(column) for column in dataframe.columns],
@@ -168,54 +168,50 @@ def export_data(
     except DataSessionError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
-    released = False
-    release_lock = Lock()
-
-    def release_pin():
-        nonlocal released
-        with release_lock:
-            if released:
-                return
-            released = True
-        pin.__exit__(None, None, None)
+    class ExportResponse(StreamingResponse):
+        async def __call__(self, scope, receive, send):
+            try:
+                await super().__call__(scope, receive, send)
+            finally:
+                # Also runs if the connection fails before the first chunk.
+                pin.__exit__(None, None, None)
 
     try:
         positions = matching_row_positions(session.dataframe, request.search)
         total_rows = len(session.dataframe) if positions is None else len(positions)
 
         def csv_chunks():
-            try:
-                if total_rows == 0:
-                    yield "\ufeff" + session.dataframe.iloc[:0].to_csv(index=False, lineterminator="\n")
-                    return
-                for start in range(0, total_rows, 5_000):
-                    chunk_positions = slice(start, start + 5_000) if positions is None else positions[start : start + 5_000]
-                    chunk = session.dataframe.iloc[chunk_positions]
-                    content = chunk.to_csv(index=False, header=start == 0, lineterminator="\n")
-                    yield ("\ufeff" if start == 0 else "") + content
-            finally:
-                release_pin()
+            if total_rows == 0:
+                yield "\ufeff" + session.dataframe.iloc[:0].to_csv(index=False, lineterminator="\n")
+                return
+            for start in range(0, total_rows, 5_000):
+                chunk_positions = slice(start, start + 5_000) if positions is None else positions[start : start + 5_000]
+                chunk = session.dataframe.iloc[chunk_positions]
+                content = chunk.to_csv(index=False, header=start == 0, lineterminator="\n")
+                yield ("\ufeff" if start == 0 else "") + content
 
         stem = session.filename.rsplit(".", 1)[0]
         safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._-") or "arex"
-        return StreamingResponse(
+        return ExportResponse(
             csv_chunks(),
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{safe_stem}_export.csv"'},
-            background=BackgroundTask(release_pin),
         )
     except Exception:
-        release_pin()
+        pin.__exit__(None, None, None)
         raise
 
 
-@router.delete("/{dataset_id}", status_code=204)
+@router.delete("/{dataset_id}", status_code=204, responses={200: {}, 202: {}})
 def clear_data_session(
     dataset_id: str,
+    prefer: str | None = Header(default=None),
     current_user: dict[str, str] = Depends(get_current_user),
 ) -> Response:
     """Borra la carga temporal propia; llamadas repetidas son idempotentes."""
-    delete_data_session(dataset_id, current_user["id"])
+    outcome = request_data_deletion(dataset_id, current_user["id"])
+    if prefer == "return=representation":
+        return JSONResponse({"status": outcome}, status_code=202 if outcome == "pending" else 200)
     return Response(status_code=204)
 
 
