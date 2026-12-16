@@ -32,8 +32,10 @@ ROLES: dict[str, tuple[str, list[str]]] = {
     "grupo": ("Grupo / Familia", ["grupo", "familia", "categoria", "linea", "clase"]),
     "similar": ("Código similar", ["codigo similar", "similar", "codigo agrupador", "agrupador", "equivalente"]),
     "procedencia": ("Procedencia", ["procedencia", "origen", "tipo compra", "tipo de compra"]),
+    "tipo_proveedor": ("Tipo de proveedor", ["tipo proveedor", "tipo de proveedor", "supplier type", "vendor type"]),
     "pais": ("País", ["pais", "pais origen", "pais de origen"]),
     "proveedor": ("Proveedor", ["proveedor", "suplidor", "supplier", "vendor"]),
+    "moneda": ("Moneda", ["moneda", "currency", "divisa"]),
     "leadtime": ("Lead time (días)", ["lead time", "lead time dias", "leadtime", "dias entrega", "tiempo de entrega"]),
     "costo": ("Costo unitario", ["costo unitario", "costo", "costo promedio"]),
     "precio_venta": ("Precio de venta", ["precio venta", "precio de venta", "precio publico", "pvp"]),
@@ -94,8 +96,7 @@ def detectar_mapeo(columnas: list[str]) -> dict[str, str | None]:
     return mapeo
 
 
-def columnas_venta(columnas: list[str]) -> list[str]:
-    """Columnas de ventas mensuales, desde el mes más antiguo hasta el mes actual."""
+def _ventas_por_mes(columnas: list[str]) -> dict[int, str]:
     meses = {}
     for c in columnas:
         m = re.match(r"^(?:(?:ventas|venta)_)?m_?(\d+)$", normalizar(c))
@@ -103,7 +104,29 @@ def columnas_venta(columnas: list[str]) -> list[str]:
             mes = int(m.group(1))
             if 1 <= mes <= 24:
                 meses.setdefault(mes, c)
-    return [columna for _, columna in sorted(meses.items(), reverse=True)]
+    return meses
+
+
+def columnas_venta(columnas: list[str]) -> list[str]:
+    """Columnas de ventas mensuales, desde el mes más antiguo hasta el mes actual."""
+    return [columna for _, columna in sorted(_ventas_por_mes(columnas).items(), reverse=True)]
+
+
+def columnas_pronostico(columnas: list[str], ultimo: str | None = None,
+                        actual: str | None = None) -> list[str]:
+    """Ordena por número de mes y reserva el rango físico para encabezados personalizados."""
+    meses = _ventas_por_mes(columnas)
+    if ultimo in columnas and actual in columnas and (
+        ultimo not in meses.values() or actual not in meses.values()
+    ):
+        return resolver_columnas_venta(columnas, ultimo, actual)[-12:]
+    if not meses:
+        return []
+    rango = range(min(12, max(meses)), 0, -1)
+    faltantes = [f"M.{mes}" for mes in rango if mes not in meses]
+    if faltantes:
+        raise ValueError("Faltan columnas de ventas en el histórico: " + ", ".join(faltantes))
+    return [meses[mes] for mes in rango]
 
 
 def resolver_columnas_venta(columnas: list[str], ultimo: str | None = None,
@@ -112,7 +135,7 @@ def resolver_columnas_venta(columnas: list[str], ultimo: str | None = None,
     if ultimo in columnas and actual in columnas:
         inicio, fin = columnas.index(ultimo), columnas.index(actual)
         paso = 1 if inicio <= fin else -1
-        return columnas[inicio:fin + paso:paso]
+        return [columnas[i] for i in range(inicio, fin + paso, paso)]
     return columnas_venta(columnas)
 
 

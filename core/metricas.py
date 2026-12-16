@@ -20,30 +20,32 @@ def num(df: pd.DataFrame, col: str | None) -> pd.Series | None:
     return pd.to_numeric(df[col], errors="coerce")
 
 
-def stock_efectivo(df: pd.DataFrame, m: dict) -> pd.Series | None:
+def stock_efectivo(df: pd.DataFrame, m: dict, incluir_transito: bool | None = None) -> pd.Series | None:
     """Stock usado en todo el análisis.
 
     Es el stock actual; si en Configuraciones se activó «Considerar tránsito como parte del stock»
-    y hay una columna de tránsito asignada, es stock actual + tránsito.
+    y hay una columna de tránsito asignada, es stock actual + tránsito. Fuera de Streamlit se
+    puede proporcionar ``incluir_transito`` explícitamente.
     """
     stock = num(df, m.get("stock"))
     if stock is None:
         return None
-    try:
-        import streamlit as st
-        incluir = bool(st.session_state.get("cfg_transito_stock", False))
-    except Exception:
-        incluir = False
-    if incluir:
+    if incluir_transito is None:
+        try:
+            import streamlit as st
+            incluir_transito = bool(st.session_state.get("cfg_transito_stock", False))
+        except Exception:
+            incluir_transito = False
+    if incluir_transito:
         transito = num(df, m.get("transito"))
         if transito is not None:
             return stock.fillna(0) + transito.fillna(0).clip(lower=0)
     return stock
 
 
-def estado_stock(df: pd.DataFrame, m: dict) -> pd.Series | None:
+def estado_stock(df: pd.DataFrame, m: dict, incluir_transito: bool | None = None) -> pd.Series | None:
     """Etiqueta cada SKU: Rotura, Bajo mínimo, Sobrestock u Óptimo."""
-    stock = stock_efectivo(df, m)
+    stock = stock_efectivo(df, m, incluir_transito)
     if stock is None:
         return None
     stock = stock.fillna(0)
@@ -59,9 +61,14 @@ def estado_stock(df: pd.DataFrame, m: dict) -> pd.Series | None:
     return pd.Series(np.select(condiciones, valores, default="Óptimo"), index=df.index, name="Estado")
 
 
-def calcular_kpis(df: pd.DataFrame, m: dict, estado: pd.Series | None) -> dict:
+def calcular_kpis(
+    df: pd.DataFrame,
+    m: dict,
+    estado: pd.Series | None,
+    incluir_transito: bool | None = None,
+) -> dict:
     k: dict = {"skus": len(df)}
-    stock, costo = stock_efectivo(df, m), num(df, m.get("costo"))
+    stock, costo = stock_efectivo(df, m, incluir_transito), num(df, m.get("costo"))
     if stock is not None and costo is not None:
         k["valor_inventario"] = float((stock.fillna(0) * costo.fillna(0)).sum())
     if estado is not None:
@@ -111,8 +118,13 @@ def ventas_por_fecha(df: pd.DataFrame, fecha: str | None, unidades: str | None,
     return datos.groupby("Fecha", as_index=False, sort=True)["Unidades"].sum()
 
 
-def valor_por_grupo(df: pd.DataFrame, m: dict, n: int = 8) -> pd.DataFrame | None:
-    grupo, stock, costo = m.get("grupo"), stock_efectivo(df, m), num(df, m.get("costo"))
+def valor_por_grupo(
+    df: pd.DataFrame,
+    m: dict,
+    n: int = 8,
+    incluir_transito: bool | None = None,
+) -> pd.DataFrame | None:
+    grupo, stock, costo = m.get("grupo"), stock_efectivo(df, m, incluir_transito), num(df, m.get("costo"))
     if not grupo or grupo not in df.columns or stock is None or costo is None:
         return None
     d = pd.DataFrame({"Grupo": df[grupo].astype(str), "Valor": stock.fillna(0) * costo.fillna(0)})
@@ -144,7 +156,13 @@ def familias_similares(df: pd.DataFrame, m: dict, n: int = 10) -> pd.DataFrame |
     return out.sort_values(orden, ascending=False).head(n).reset_index(drop=True)
 
 
-def atencion(df: pd.DataFrame, m: dict, estado: pd.Series | None, n: int = 15) -> pd.DataFrame | None:
+def atencion(
+    df: pd.DataFrame,
+    m: dict,
+    estado: pd.Series | None,
+    n: int = 15,
+    incluir_transito: bool | None = None,
+) -> pd.DataFrame | None:
     """SKUs en rotura o bajo mínimo, con rotura primero y mayor sugerido primero."""
     if estado is None:
         return None
@@ -160,7 +178,7 @@ def atencion(df: pd.DataFrame, m: dict, estado: pd.Series | None, n: int = 15) -
     if sug is not None:
         keys["s"] = sug[sel]
         ascendente.append(False)
-    mx, st_ = num(df, m.get("maximo")), stock_efectivo(df, m)
+    mx, st_ = num(df, m.get("maximo")), stock_efectivo(df, m, incluir_transito)
     nivel = None
     if mx is not None and st_ is not None:
         nivel = (st_ / mx).replace([np.inf, -np.inf], np.nan).fillna(0).clip(0, 1).mul(100).round().astype(int)[sel]

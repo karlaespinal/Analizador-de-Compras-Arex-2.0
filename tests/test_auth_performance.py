@@ -67,7 +67,7 @@ class PruebasRendimientoAutenticacion(unittest.TestCase):
         self.assertNotIn("respuesta confidencial", repr(resumen))
 
     def test_modulos_pesados_se_importan_despues_de_la_puerta_de_acceso(self):
-        archivo = Path(__file__).resolve().parents[1] / "app.py"
+        archivo = Path(__file__).resolve().parents[1] / "streamlit_app.py"
         arbol = ast.parse(archivo.read_text(encoding="utf-8"))
         importaciones_superiores = [
             nodo for nodo in arbol.body if isinstance(nodo, (ast.Import, ast.ImportFrom))
@@ -91,7 +91,7 @@ class PruebasRendimientoAutenticacion(unittest.TestCase):
         from streamlit.testing.v1 import AppTest
 
         cliente = Mock()
-        archivo = Path(__file__).resolve().parents[1] / "app.py"
+        archivo = Path(__file__).resolve().parents[1] / "streamlit_app.py"
         app = AppTest.from_file(str(archivo))
         with patch.object(auth_session, "obtener_cliente_supabase", return_value=cliente):
             app.run(timeout=20)

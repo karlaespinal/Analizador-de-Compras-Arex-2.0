@@ -1,0 +1,206 @@
+import { config } from '../core/config.js'
+
+let clientPromise
+let client
+let authSubscription
+let initialization
+const subscribers = new Set()
+const state = {
+  configured: Boolean(config.supabaseUrl && config.supabaseAnonKey),
+  loading: true,
+  session: null,
+  passwordRecovery: false,
+  callbackError: '',
+  clientError: '',
+}
+
+function publish(changes) {
+  Object.assign(state, changes)
+  for (const subscriber of subscribers) subscriber({ ...state })
+}
+
+function getClient() {
+  if (!state.configured) return Promise.resolve(null)
+  if (!clientPromise) {
+    clientPromise = import('@supabase/supabase-js').then(({ createClient }) => {
+      client = createClient(config.supabaseUrl, config.supabaseAnonKey, {
+        auth: {
+          autoRefreshToken: true,
+          detectSessionInUrl: true,
+          flowType: 'pkce',
+          persistSession: true,
+        },
+      })
+      return client
+    })
+  }
+  return clientPromise
+}
+
+function routeHash() {
+  return window.location.hash.startsWith('#/') ? window.location.hash : ''
+}
+
+function removeCallbackParameters(url, removeHashErrors = false) {
+  for (const name of ['token_hash', 'type', 'error', 'error_description', 'error_code']) {
+    url.searchParams.delete(name)
+  }
+  const preservedHash = removeHashErrors ? '' : routeHash()
+  window.history.replaceState(null, document.title, `${url.pathname}${url.search}${preservedHash}`)
+}
+
+function setRecovery(value) {
+  state.passwordRecovery = value
+  try {
+    if (value) window.sessionStorage.setItem('arex-auth-password-recovery', 'true')
+    else window.sessionStorage.removeItem('arex-auth-password-recovery')
+  } catch {
+    // La sesión de recuperación sigue activa durante esta pestaña aunque el almacenamiento no esté disponible.
+  }
+}
+
+function callbackDetails() {
+  const url = new URL(window.location.href)
+  const hashParams = new URLSearchParams(url.hash.slice(1))
+  const tokenHash = url.searchParams.get('token_hash')
+  const otpType = url.searchParams.get('type')
+  const callbackError = url.searchParams.has('error') || url.searchParams.has('error_description')
+    || hashParams.has('error') || hashParams.has('error_description')
+  return { url, tokenHash, otpType, callbackError }
+}
+
+async function processCallback(supabase, details) {
+  const { url, tokenHash, otpType, callbackError } = details
+  const hasOtpParameters = url.searchParams.has('token_hash') || url.searchParams.has('type')
+  if (hasOtpParameters) {
+    removeCallbackParameters(url)
+    const supportedTypes = ['email', 'signup', 'recovery', 'invite', 'magiclink', 'email_change']
+    if (!tokenHash || !otpType || !supportedTypes.includes(otpType)) {
+      publish({ callbackError: 'El enlace no es válido. Solicita otro correo e inténtalo de nuevo.' })
+      return true
+    }
+    try {
+      const type = otpType === 'signup' ? 'email' : otpType
+      const { data, error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type })
+      if (error) throw error
+      if (otpType === 'recovery') setRecovery(true)
+      publish({ session: data.session, callbackError: '' })
+    } catch {
+      publish({ callbackError: 'El enlace venció o ya fue utilizado. Solicita uno nuevo e inténtalo otra vez.' })
+    }
+    return true
+  }
+  if (callbackError) {
+    removeCallbackParameters(url, true)
+    publish({ callbackError: 'El enlace venció o no es válido. Solicita otro correo e inténtalo de nuevo.' })
+    return true
+  }
+  return false
+}
+
+export function subscribeAuth(callback) {
+  subscribers.add(callback)
+  callback({ ...state })
+  return () => subscribers.delete(callback)
+}
+
+export function getAuthState() {
+  return { ...state }
+}
+
+export function initializeAuth() {
+  if (initialization) return initialization
+  initialization = (async () => {
+    if (!state.configured) {
+      publish({ loading: false })
+      return { ...state }
+    }
+    try {
+      const supabase = await getClient()
+      const callback = callbackDetails()
+      const hasOtpCallback = callback.url.searchParams.has('token_hash') || callback.url.searchParams.has('type')
+      const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+        if (event === 'INITIAL_SESSION' && hasOtpCallback) return
+        const changes = { session, loading: false }
+        if (event === 'PASSWORD_RECOVERY') setRecovery(true)
+        if (event === 'SIGNED_OUT') setRecovery(false)
+        publish(changes)
+      })
+      authSubscription = subscription
+
+      const handled = await processCallback(supabase, callback)
+      if (!handled) {
+        const { data, error } = await supabase.auth.getSession()
+        if (error) throw error
+        let passwordRecovery = false
+        try { passwordRecovery = window.sessionStorage.getItem('arex-auth-password-recovery') === 'true' } catch { /* Sesión normal si sessionStorage está bloqueado. */ }
+        publish({ session: data.session, passwordRecovery, callbackError: '' })
+      }
+    } catch {
+      publish({ clientError: 'No se pudo conectar con Supabase. Revisa la configuración pública y la disponibilidad del SDK.' })
+    } finally {
+      publish({ loading: false })
+    }
+    return { ...state }
+  })()
+  return initialization
+}
+
+async function requireClient() {
+  const supabase = client ?? await getClient()
+  if (!supabase) throw new Error('Supabase no está configurado. Revisa frontend/native/config.js.')
+  return supabase
+}
+
+export async function signIn(email, password) {
+  const supabase = await requireClient()
+  const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim().toLowerCase(), password })
+  if (error) throw error
+  return data
+}
+
+export async function signUp({ email, password, fullName, companyName, country, tradeName }) {
+  const supabase = await requireClient()
+  const { data, error } = await supabase.auth.signUp({
+    email: email.trim().toLowerCase(),
+    password,
+    options: {
+      emailRedirectTo: config.authRedirectUrl || new URL('./', window.location.href).href,
+      data: {
+        full_name: fullName.trim(),
+        company_name: companyName.trim(),
+        country: country.trim(),
+        company_trade_name: tradeName.trim() || null,
+      },
+    },
+  })
+  if (error) throw error
+  return data
+}
+
+export async function sendPasswordRecovery(email) {
+  const supabase = await requireClient()
+  const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
+    redirectTo: config.authRedirectUrl || new URL('./', window.location.href).href,
+  })
+  if (error) throw error
+}
+
+export async function updatePassword(password) {
+  const supabase = await requireClient()
+  const { error } = await supabase.auth.updateUser({ password })
+  if (error) throw error
+  await supabase.auth.signOut()
+  setRecovery(false)
+}
+
+export async function signOut() {
+  const supabase = await requireClient()
+  const { error } = await supabase.auth.signOut()
+  if (error) throw error
+}
+
+export function disposeAuth() {
+  authSubscription?.unsubscribe()
+  subscribers.clear()
+}

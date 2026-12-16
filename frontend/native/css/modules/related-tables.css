@@ -1,0 +1,47 @@
+.related-native-active { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin-top: 16px; padding-top: 13px; border-top: 1px solid var(--line); }
+.related-native-active .native-field { min-width: 175px; flex: 1; }
+.related-native-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0 0 13px; }
+.related-native-summary > div { padding: 11px 13px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--muted-strong); font-size: 0.642857rem; }
+.related-native-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; padding: 5px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+.related-native-tab { min-height: 30px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--muted-strong); font-size: 0.642857rem; cursor: pointer; }
+.related-native-tab--active { background: var(--accent-soft); color: var(--accent-dark); font-weight: 700; }
+.related-native-relations { display: grid; gap: 8px; margin: 12px 0; }
+.related-native-relation { display: flex; align-items: center; justify-content: space-between; gap: 11px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft); }
+.related-native-relation > div { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
+.related-native-relation strong { color: var(--text-strong); font-size: 0.642857rem; }
+.related-native-relation span, .related-native-relation small { color: var(--muted); font-size: 0.571429rem; overflow-wrap: anywhere; }
+.related-native-suggestions, .related-native-manual { margin-top: 17px; padding-top: 14px; border-top: 1px solid var(--line); }
+.related-native-suggestions h3, .related-native-manual h3, .related-native-navigation h3, .related-native-child h3 { margin: 0; color: var(--text-strong); font-size: 0.785714rem; }
+.related-native-suggestions > p, .related-native-manual > p, .related-native-empty-copy, .related-native-note { margin: 6px 0 10px; color: var(--muted-strong); font-size: 0.571429rem; line-height: 1.6; }
+.related-native-manual form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: end; }
+.related-native-key-actions { display: flex; grid-column: 1 / -1; flex-wrap: wrap; gap: 8px; }
+.related-native-key-pairs { display: grid; grid-column: 1 / -1; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.related-native-key-pairs li { display: flex; align-items: center; justify-content: space-between; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; color: var(--muted-strong); font-size: 0.571429rem; }
+.related-native-empty { display: flex; min-height: 100px; align-items: center; justify-content: center; padding: 20px; border: 1px solid var(--line); border-radius: 11px; color: var(--muted); font-size: 0.714286rem; text-align: center; }
+.related-native-columns { margin: 8px 0 11px; padding: 8px; border: 1px solid var(--line); border-radius: 7px; }
+.related-native-columns summary { color: var(--muted-strong); font-size: 0.571429rem; cursor: pointer; }
+.related-native-columns .integration-native-column-list { margin-top: 9px; }
+.related-native-navigation { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.related-native-navigation .data-native-button { max-width: 100%; text-align: left; }
+.related-native-child { margin-top: 13px; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-soft); }
+.related-native-child p { color: var(--muted); font-size: 0.571429rem; overflow-wrap: anywhere; }
+.related-native-map-nodes { display: flex; flex-wrap: wrap; gap: 7px; margin: 13px 0; }
+.related-native-map-nodes span { padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--accent-soft); color: var(--accent-dark); font-size: 0.571429rem; }
+.related-native-map-edges { display: grid; gap: 7px; }
+.related-native-map-edges article { display: grid; grid-template-columns: 1fr 20px 1fr; align-items: center; gap: 6px; padding: 9px; border: 1px solid var(--line); border-radius: 7px; font-size: 0.571429rem; }
+.related-native-map-edges article span { color: var(--accent); text-align: center; }
+.related-native-map-edges article small { grid-column: 1 / -1; color: var(--muted); overflow-wrap: anywhere; }
+.related-native-column-picker { margin: 12px 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
+.related-native-column-picker h3 { margin: 0 0 8px; color: var(--text-strong); font-size: 0.714286rem; }
+.related-native-add-join { margin: 12px 0; }
+.related-native-join-card { margin: 10px 0; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-soft); }
+.related-native-join-column { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.related-native-join-column > select { max-width: 150px; min-height: 27px; padding: 0 5px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.571429rem; }
+.related-native-join-result { margin-top: 14px; }
+.related-native-stats { display: flex; flex-wrap: wrap; gap: 7px; margin: 10px 0; }
+.related-native-stats span { padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; color: var(--muted-strong); font-size: 0.571429rem; }
+.related-native-sql { margin-top: 12px; padding: 9px; border: 1px solid var(--line); border-radius: 7px; }
+.related-native-sql summary { color: var(--accent); font-size: 0.571429rem; cursor: pointer; }
+.related-native-sql pre { max-height: 250px; overflow: auto; color: var(--muted-strong); font-size: 0.571429rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 680px) { .related-native-manual form { grid-template-columns: repeat(2, minmax(0, 1fr)); } .related-native-summary { grid-template-columns: 1fr; } }
+@media (max-width: 460px) { .related-native-manual form { grid-template-columns: 1fr; } .related-native-key-actions { grid-column: 1; } .related-native-key-pairs { grid-column: 1; } .related-native-active { align-items: stretch; flex-direction: column; } .related-native-active .native-field { width: 100%; } }

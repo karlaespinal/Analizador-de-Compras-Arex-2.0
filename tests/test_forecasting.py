@@ -1,22 +1,39 @@
-import importlib.util
 import unittest
 
 import pandas as pd
 
+from core.carga import columnas_pronostico
 from core.forecasting import (
     MEDIA_MOVIL_PONDERADA,
     MEDIA_MOVIL_SIMPLE,
     SUAVIZAMIENTO_EXPONENCIAL,
+    CROSTON,
+    HOLT,
+    HOLT_WINTERS,
+    SBA,
     construir_serie_agrupada,
     construir_serie_producto,
     calcular_pronostico,
+    comparar_modelos,
     comparar_metodos,
     evaluar_metodo,
+    resumir_estadisticas,
     resumir_tendencia,
 )
 
 
 class PruebasForecasting(unittest.TestCase):
+    def test_no_comprime_historico_si_falta_una_columna(self):
+        with self.assertRaisesRegex(ValueError, r"M\.7"):
+            columnas_pronostico([f"M.{i}" for i in range(1, 13) if i != 7])
+
+    def test_ponderada_respeta_ventana_y_orden_cronologico(self):
+        for ventana in (3, 6, 12):
+            resultado = calcular_pronostico(range(1, 13), MEDIA_MOVIL_PONDERADA, ventana=ventana)
+            self.assertEqual(resultado["periodos_ponderados"], ventana)
+            esperado = sum(i * (12 - ventana + i) for i in range(1, ventana + 1)) / sum(range(1, ventana + 1))
+            self.assertAlmostEqual(resultado["predicciones"][0], esperado)
+
     def test_media_movil_simple_pronostica_el_promedio_de_la_ventana_reciente(self):
         resultado = calcular_pronostico(
             pd.Series(range(1, 13)), MEDIA_MOVIL_SIMPLE, horizonte=3, ventana=3,
@@ -57,6 +74,11 @@ class PruebasForecasting(unittest.TestCase):
         self.assertEqual(resultado["mae"], 2.0)
         self.assertEqual(resultado["wape"], 40.0)
         self.assertEqual(resultado["bias"], -40.0)
+
+    def test_backtesting_limita_el_costo_a_los_doce_origenes_mas_recientes(self):
+        resultado = evaluar_metodo(pd.Series(range(1, 101)), MEDIA_MOVIL_SIMPLE, ventana=3)
+
+        self.assertEqual(resultado["validaciones"], 12)
 
     def test_no_muestra_metricas_si_el_historico_no_permite_backtesting_suficiente(self):
         resultado = evaluar_metodo(pd.Series([1.0, 2.0, 3.0, 4.0, 5.0]), MEDIA_MOVIL_SIMPLE)
@@ -121,28 +143,7 @@ class PruebasForecasting(unittest.TestCase):
         self.assertIsNone(tendencia["variacion_total"])
         self.assertEqual(tendencia["direccion"], "Crecimiento")
 
-    @unittest.skipIf(importlib.util.find_spec("statsmodels"), "statsmodels está instalado")
-    def test_sin_statsmodels_no_se_declara_ganador_de_la_comparacion(self):
-        serie = pd.Series([float(valor) for valor in range(1, 13)])
-        comparacion = comparar_metodos(serie)
-
-        self.assertIsNone(comparacion["mejor_metodo"])
-        resultado_ses = next(
-            resultado for resultado in comparacion["resultados"]
-            if resultado["metodo"] == SUAVIZAMIENTO_EXPONENCIAL
-        )
-        self.assertFalse(resultado_ses["disponible"])
-        self.assertIn("statsmodels", resultado_ses["motivo"])
-
-    @unittest.skipIf(importlib.util.find_spec("statsmodels"), "statsmodels está instalado")
-    def test_suavizamiento_indica_dependencia_ausente(self):
-        with self.assertRaisesRegex(ImportError, "statsmodels"):
-            calcular_pronostico(
-                pd.Series([1.0, 2.0, 3.0]), SUAVIZAMIENTO_EXPONENCIAL,
-            )
-
-    @unittest.skipUnless(importlib.util.find_spec("statsmodels"), "statsmodels no está instalado")
-    def test_suavizamiento_exponencial_usa_statsmodels_y_devuelve_tres_periodos(self):
+    def test_suavizamiento_exponencial_no_requiere_dependencias_opcionales(self):
         resultado = calcular_pronostico(
             pd.Series([8.0, 9.0, 11.0, 12.0, 10.0, 13.0]),
             SUAVIZAMIENTO_EXPONENCIAL,
@@ -152,6 +153,60 @@ class PruebasForecasting(unittest.TestCase):
         self.assertEqual(len(resultado["predicciones"]), 3)
         self.assertGreaterEqual(resultado["alpha"], 0.0)
         self.assertLessEqual(resultado["alpha"], 1.0)
+
+    def test_holt_amortiguado_retorna_horizonte_y_tendencia_positiva(self):
+        resultado = calcular_pronostico(pd.Series([2, 4, 6, 8, 10, 12]), HOLT, horizonte=3)
+
+        self.assertEqual(len(resultado["predicciones"]), 3)
+        self.assertGreater(resultado["predicciones"][0], 12)
+        self.assertLessEqual(resultado["phi"], 1.0)
+
+    def test_holt_winters_exige_dos_ciclos_y_proyecta_tres_periodos(self):
+        with self.assertRaisesRegex(ValueError, "24 periodos"):
+            calcular_pronostico(pd.Series(range(12)), HOLT_WINTERS)
+
+        resultado = calcular_pronostico(
+            pd.Series([10, 12, 14, 12, 10, 8, 6, 8, 10, 12, 14, 12] * 2),
+            HOLT_WINTERS, horizonte=3,
+        )
+
+        self.assertEqual(len(resultado["predicciones"]), 3)
+        self.assertEqual(resultado["temporada"], 12)
+
+    def test_croston_y_sba_separan_demanda_e_intervalo(self):
+        serie = pd.Series([0, 0, 10, 0, 0, 10])
+
+        croston = calcular_pronostico(serie, CROSTON, horizonte=3)
+        sba = calcular_pronostico(serie, SBA, horizonte=1)
+
+        self.assertEqual(croston["predicciones"], [10 / 3] * 3)
+        self.assertAlmostEqual(sba["predicciones"][0], 10 / 3 * 0.95)
+        self.assertEqual(croston["intervalo"], 3)
+
+    def test_compara_solo_modelos_con_evidencia_y_clasifica_demanda(self):
+        serie = pd.Series([1, 2, 3, 4, 5, 6, 7, 8])
+
+        comparacion = comparar_modelos(serie)
+        resumen = resumir_estadisticas(serie)
+
+        self.assertIsNotNone(comparacion["mejor_metodo"])
+        self.assertGreaterEqual(sum(modelo["disponible"] for modelo in comparacion["resultados"]), 2)
+        self.assertEqual(resumen["comportamiento"], "Demanda creciente")
+
+    def test_demanda_intermitente_se_identifica_por_periodos_sin_venta(self):
+        resumen = resumir_estadisticas(pd.Series([0, 0, 5, 0, 0, 0, 8, 0]))
+
+        self.assertEqual(resumen["comportamiento"], "Demanda intermitente")
+
+    def test_no_declara_ganador_cuando_varios_modelos_empatan_con_ventas_cero(self):
+        comparacion = comparar_modelos(pd.Series([0.0] * 12))
+
+        self.assertIsNone(comparacion["mejor_metodo"])
+        self.assertIn("Empate", comparacion["motivo"])
+
+    def test_no_pronostica_ventas_negativas(self):
+        with self.assertRaisesRegex(ValueError, "negativas"):
+            calcular_pronostico(pd.Series([3, -1, 4]), MEDIA_MOVIL_SIMPLE)
 
 
 if __name__ == "__main__":

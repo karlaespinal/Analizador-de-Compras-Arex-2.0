@@ -489,7 +489,7 @@ class PruebasInterfazExportacion(unittest.TestCase):
             "Lead time": [7, 14], "Procedencia": ["Local", "Importado"],
             "Grupo": ["Grupo A", "Grupo A"], "M.12": [4, 2], "M.1": [7, 3],
         })
-        app_path = Path(__file__).resolve().parents[1] / "app.py"
+        app_path = Path(__file__).resolve().parents[1] / "streamlit_app.py"
         app = AppTest.from_file(str(app_path))
         app.session_state["df"] = df
         app.session_state["map_codigo"] = "SKU"

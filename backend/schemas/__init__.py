@@ -1,0 +1,1 @@
+"""Esquemas de intercambio de la API."""

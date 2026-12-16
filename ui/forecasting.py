@@ -4,7 +4,7 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from core.carga import resolver_columnas_venta
+from core.carga import columnas_pronostico
 from core.forecasting import (
     MEDIA_MOVIL_PONDERADA,
     MEDIA_MOVIL_SIMPLE,
@@ -162,7 +162,11 @@ def render(df: pd.DataFrame, mapeo: dict, sufijo: str = "") -> None:
 
         ultimo = mapeo.get("_ventas_ultimo") or st.session_state.get("map_ventas_ultimo")
         actual = mapeo.get("_ventas_actual") or st.session_state.get("map_ventas_actual")
-        columnas = resolver_columnas_venta(list(df.columns), ultimo, actual)[-12:]
+        try:
+            columnas = columnas_pronostico(list(df.columns), ultimo, actual)
+        except ValueError as exc:
+            aviso(str(exc))
+            return
         if not columnas:
             aviso("No se encontraron ventas mensuales M.12…M.1. Asigna los extremos del histórico en el mapeo de Ventas.")
             return
@@ -263,7 +267,7 @@ def render(df: pd.DataFrame, mapeo: dict, sufijo: str = "") -> None:
             "Método de pronóstico", METODOS_FORECAST, key=f"forecast_metodo_{clave}",
         )
         ventana = columnas_control[1].selectbox(
-            "Ventana media móvil (meses)", [3, 6, 12], key=f"forecast_ventana_{clave}",
+            "Ventana media móvil (meses)", [3, 6, 12], index=2, key=f"forecast_ventana_{clave}",
             help="Si hay menos periodos disponibles, la media móvil reduce la ventana automáticamente.",
         )
         horizontes = {"30 días · aprox. 1 mes": 1, "60 días · aprox. 2 meses": 2,
@@ -292,7 +296,7 @@ def render(df: pd.DataFrame, mapeo: dict, sufijo: str = "") -> None:
             st.caption(_texto_formula(metodo, pronostico, serie, ventana))
 
         valores_reales = [float(valor) for valor in serie.tolist()]
-        st.caption("Los periodos históricos conservan el orden del origen: M.12 es el más antiguo y M.1 el más reciente; no son meses del calendario. El horizonte es una aproximación mensual, no una proyección diaria.")
+        st.caption("El histórico mensual se ordena de M.12 (más antiguo) a M.1 (más reciente). La ventana elegida se aplica a las medias móviles simple y ponderada.")
 
         evaluaciones = analisis["comparacion"]["resultados"]
         evaluacion_seleccionada = next(item for item in evaluaciones if item["metodo"] == metodo)
@@ -304,8 +308,8 @@ def render(df: pd.DataFrame, mapeo: dict, sufijo: str = "") -> None:
             if siguiente is not None and abs(promedio) > 1e-12 else None
         )
         metricas = [
-            ("Ventas acumuladas · últimos 12 meses", _numero(serie.sum()),
-             "Suma de los periodos mensuales reales disponibles, con un máximo de 12."),
+            ("Ventas acumuladas · últimos 12 meses", _numero(serie.sum() if len(serie) == 12 else None),
+             "Suma de 12 meses completos de ventas, incluidos los meses con venta cero."),
             ("Promedio mensual", _numero(promedio), "Promedio de los periodos históricos disponibles."),
             ("Mayor venta mensual", _numero(serie.max()), "Mayor valor real de un periodo histórico."),
             ("Menor venta mensual", _numero(serie.min()), "Menor valor real de un periodo histórico."),

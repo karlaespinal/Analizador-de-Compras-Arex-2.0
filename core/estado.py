@@ -85,7 +85,9 @@ def _construir_preferencias() -> dict:
         "bd_oracle_nombre", "bd_oracle_usuario", "bd_oracle_extra", "cfg_empresa",
         "cfg_moneda", "cfg_fondo", "cfg_fondo_brillo", "cfg_leadtime", "cfg_seg", "cfg_servicio", "cfg_hist",
         "cfg_agrupar_codigos", "cfg_consolidar_equivalentes", "cfg_efectividad", "cfg_efectividad_min", "cfg_pendiente",
-        "cfg_abc", "cfg_abc_base", "cfg_abc_origen", "cfg_transito_stock",
+        "cfg_abc", "cfg_abc_base", "cfg_abc_origen", "cfg_transito_stock", "cfg_voz_mic", "cfg_voz_tts",
+        "cfg_voz_auto", "cfg_voz_stream", "cfg_voz_idioma", "cfg_voz_voz", "cfg_voz_nombre", "cfg_voz_velocidad",
+        "cfg_voz_tono", "cfg_voz_volumen",
         "integracion_plantillas", "integracion_historial",
     )
     datos = {clave: st.session_state.get(clave) for clave in claves}

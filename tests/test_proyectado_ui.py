@@ -98,7 +98,7 @@ class PruebasInterfazProyectado(unittest.TestCase):
         df = pd.DataFrame({
             "SKU": ["A", "B"], "Stock": [0, 8], "Mínimo": [4, 2], "Máximo": [20, 10], **meses,
         })
-        archivo_app = Path(__file__).resolve().parents[1] / "app.py"
+        archivo_app = Path(__file__).resolve().parents[1] / "streamlit_app.py"
         app = AppTest.from_file(str(archivo_app))
         app.session_state["df"] = df
         app.session_state["proy_origen"] = "Datos cargados"

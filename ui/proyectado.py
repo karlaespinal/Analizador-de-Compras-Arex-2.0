@@ -11,6 +11,7 @@ from core.carga import EXTENSIONES, leer_archivo, detectar_mapeo, exportar_excel
 from core.actualizacion_sql import fuente_tabla_sql, leer_fuente_sql
 from core.proyectado import calcular_proyectado
 from core.estado import SIN_ASIGNAR, guardar_estado_persistente, obtener_mapeo
+from core.edicion_datos import CLAVE_FUENTE_EDITADA, obtener_fuente_publicada
 from core.parametros import normalizar_booleano, normalizar_nivel_servicio, normalizar_porcentaje
 from core.medicion_lectura import formatear_metricas, medir_dataframe, recomendar_csv
 from ui.estilos import tarjeta, titulo_seccion, fila_kpis, estado_vacio, mostrar_df, espacio, rerun_fragmento
@@ -47,6 +48,14 @@ def _fuente() -> pd.DataFrame | None:
         st.session_state.pop("proy_sql_refresh", None)
         st.session_state.pop("proy_sql_metricas", None)
         return st.session_state.get("proy_df")
+    if tipo == CLAVE_FUENTE_EDITADA:
+        st.session_state.pop("proy_sql_refresh", None)
+        st.session_state.pop("proy_sql_metricas", None)
+        return obtener_fuente_publicada(
+            st.session_state,
+            st.session_state.get("_auth_usuario_id"),
+            st.session_state.get("_auth_empresa_id"),
+        )
     motor = st.session_state.get("proy_motor")
     tabla = st.session_state.get("proy_tabla")
     if not motor or not tabla:
@@ -294,6 +303,8 @@ def _nombre_fuente_proyectado() -> str:
         return st.session_state.get("archivo_nombre") or "Datos cargados"
     if tipo == "Excel / CSV independiente":
         return st.session_state.get("proy_nombre") or "Excel / CSV independiente"
+    if tipo == CLAVE_FUENTE_EDITADA:
+        return st.session_state.get("proy_nombre") or CLAVE_FUENTE_EDITADA
     motor = st.session_state.get("proy_motor") or "Base de datos"
     esquema = st.session_state.get("proy_esquema")
     tabla = st.session_state.get("proy_tabla") or "tabla seleccionada"
@@ -417,7 +428,10 @@ def render():
             st.session_state["proy_origen"] = "Datos cargados"
             st.session_state["_proy_origen_inicializado"] = True
         titulo_seccion("Origen de información", "Utiliza los datos activos, carga un archivo independiente o consulta una tabla conectada.")
-        st.radio("Fuente", ["Datos cargados", "Excel / CSV independiente", "Base de datos"], horizontal=True, key="proy_origen")
+        st.radio(
+            "Fuente", ["Datos cargados", "Excel / CSV independiente", CLAVE_FUENTE_EDITADA, "Base de datos"],
+            horizontal=True, key="proy_origen",
+        )
         tipo = st.session_state["proy_origen"]
         if tipo == "Excel / CSV independiente":
             st.file_uploader("Subir Excel o CSV", type=EXTENSIONES, key="proy_archivo", on_change=_cargar_archivo)

@@ -97,7 +97,7 @@ _contenido_clasificacion_abc()
             "Marca": ["Marca X", "Marca X"],
             **meses,
         })
-        archivo_app = Path(__file__).resolve().parents[1] / "app.py"
+        archivo_app = Path(__file__).resolve().parents[1] / "streamlit_app.py"
         app = AppTest.from_file(str(archivo_app))
         app.session_state["df"] = df
         app.session_state["map_codigo"] = "SKU"
@@ -132,7 +132,7 @@ _contenido_clasificacion_abc()
             self.assertTrue(any("Presentación ejecutiva" in str(element.value) for element in app.markdown))
 
     def test_renderiza_todas_las_pestanas_principales_y_mantiene_los_bloques_globales(self):
-        archivo_app = Path(__file__).resolve().parents[1] / "app.py"
+        archivo_app = Path(__file__).resolve().parents[1] / "streamlit_app.py"
         app = AppTest.from_file(str(archivo_app))
         with (
             patch.object(auth_session, "render_gate", return_value=True),
@@ -166,7 +166,7 @@ _contenido_clasificacion_abc()
             "Procedencia": ["Local", "Importado", "Local"],
             "Grupo": ["G1", "G2", "G1"],
         })
-        archivo_app = Path(__file__).resolve().parents[1] / "app.py"
+        archivo_app = Path(__file__).resolve().parents[1] / "streamlit_app.py"
         app = AppTest.from_file(str(archivo_app))
         app.session_state["df"] = df
         app.session_state["map_codigo"] = "SKU"

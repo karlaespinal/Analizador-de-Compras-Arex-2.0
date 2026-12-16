@@ -8,15 +8,18 @@ from __future__ import annotations
 
 import html
 from datetime import datetime
+import time
 
 import streamlit as st
 
-from core.arex import construir_contexto, consultar_arex, obtener_api_key
+from core.arex import construir_contexto, consultar_arex, consultar_arex_stream, obtener_api_key, transcribir_audio_arex
 from core.arex_herramientas import deshacer_ultimo_cambio, hay_respaldos, limpiar_turno
 from core.estado import obtener_mapeo
+from core.voz import MAX_AUDIO_BYTES, SegmentadorTTS, normalizar_entrada_chat, streamlit_acepta_audio, validar_audio_wav
 from ui import catalogo_graficos as cg
 from ui import graficos as gf
 from ui.estilos import mostrar_df
+from ui.voz import render_lector, render_lector_stream
 
 SECCIONES = ["Todo (visión general)", "Dashboard", "Datos lineal", "Tablas relacionadas", "Configuraciones"]
 
@@ -29,6 +32,8 @@ SUGERENCIAS = [
     ("🚨", "¿Qué productos están en rotura o bajo mínimo?"),
     ("🛒", "¿Qué debería comprar primero y por qué?"),
 ]
+
+STREAMLIT_VOZ_DISPONIBLE = streamlit_acepta_audio()
 
 CSS = """
 <style>
@@ -70,6 +75,7 @@ CSS = """
 /* con el panel abierto el pulso se calma */
 .stApp:has(.st-key-arex_panel) .st-key-arex_fab::before,
 .stApp:has(.st-key-arex_panel) .st-key-arex_fab::after { animation: none; opacity: 0; }
+.stApp:has(.st-key-arex_panel) .st-key-arex_fab { display: none !important; }
 
 @keyframes arexPulso {
     0%   { transform: scale(1, 1);       opacity: .55; }
@@ -121,7 +127,9 @@ CSS = """
     display: flex; align-items: center; gap: 12px; padding: 16px 18px;
     padding-right: 60px;
     background: linear-gradient(120deg, #312E81 0%, #4F46E5 60%, #0EA5E9 140%); color: #fff;
+    cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
 }
+html.arex-dragging, html.arex-dragging * { user-select: none !important; cursor: grabbing !important; }
 .st-key-arex_panel .st-key-arex_head_close {
     position: absolute !important; top: 13px; right: 13px; z-index: 3;
     width: 36px !important; height: 36px !important;
@@ -193,7 +201,8 @@ CSS = """
 .st-key-arex_sugs button p { font-size: .85rem; font-weight: 600; color: #3730A3; }
 
 .st-key-arex_foot { padding: 8px 14px 4px; gap: .3rem; background: #fff; border-top: 1px solid #EEF0F5; }
-.st-key-arex_foot [data-testid="stChatInput"] { border-radius: 14px; }
+.st-key-arex_foot [data-testid="stChatInput"] { border-radius: 14px; overflow: visible; min-width: 0; }
+.st-key-arex_foot [data-testid="stChatInput"] button { flex: 0 0 36px; min-width: 36px; width: 36px; padding: 0; }
 .stApp .st-key-arex_foot [data-testid="stChatInputSubmitButton"] { position: relative; }
 .stApp .st-key-arex_foot [data-testid="stChatInputSubmitButton"] svg { opacity: 0 !important; }
 .stApp .st-key-arex_foot [data-testid="stChatInputSubmitButton"]::after {
@@ -240,14 +249,142 @@ CSS = """
 _SCROLL_JS = """
 <script>
 (function () {
+  var win;
+  var doc;
+  try {
+    win = window.parent;
+    doc = win.document;
+  } catch (e) {
+    return;
+  }
+
+  var storageKey = 'arex-panel-position-v1';
+  var margin = 12;
+
+  function panelActual() {
+    return doc.querySelector('.st-key-arex_panel');
+  }
+
+  function readPosition() {
+    try {
+      var value = JSON.parse(win.sessionStorage.getItem(storageKey));
+      if (value && Number.isFinite(value.left) && Number.isFinite(value.top)) return value;
+    } catch (e) {}
+    return null;
+  }
+
+  function viewportBounds() {
+    var viewport = win.visualViewport;
+    return {
+      left: viewport ? viewport.offsetLeft : 0,
+      top: viewport ? viewport.offsetTop : 0,
+      width: (viewport && viewport.width) || doc.documentElement.clientWidth || win.innerWidth,
+      height: (viewport && viewport.height) || doc.documentElement.clientHeight || win.innerHeight
+    };
+  }
+
+  function clampPosition(panel, left, top) {
+    var viewport = viewportBounds();
+    var width = panel.offsetWidth || panel.getBoundingClientRect().width;
+    var height = panel.offsetHeight || panel.getBoundingClientRect().height;
+    return {
+      left: Math.max(viewport.left + margin, Math.min(left, Math.max(viewport.left + margin, viewport.left + viewport.width - width - margin))),
+      top: Math.max(viewport.top + margin, Math.min(top, Math.max(viewport.top + margin, viewport.top + viewport.height - height - margin)))
+    };
+  }
+
+  function applyPosition(panel, left, top, persist) {
+    var position = clampPosition(panel, left, top);
+    panel.style.left = position.left + 'px';
+    panel.style.top = position.top + 'px';
+    panel.style.right = 'auto';
+    panel.style.bottom = 'auto';
+    if (persist) {
+      try { win.sessionStorage.setItem(storageKey, JSON.stringify(position)); } catch (e) {}
+    }
+    return position;
+  }
+
+  var panel = panelActual();
+  var savedPosition = readPosition();
+  if (panel && savedPosition) applyPosition(panel, savedPosition.left, savedPosition.top, true);
+
+  if (!doc.__arexDragHandlersRegistered) {
+    doc.__arexDragHandlersRegistered = true;
+    var drag = null;
+
+    doc.addEventListener('pointerdown', function (event) {
+      if (event.button !== 0 || !event.target || !event.target.closest) return;
+      var header = event.target.closest('.arex-head');
+      var activePanel = header && header.closest('.st-key-arex_panel');
+      if (!activePanel || !activePanel.contains(header)) return;
+      if (event.target.closest('button, a, input, textarea, select, [role="button"], [contenteditable="true"], [tabindex]:not([tabindex="-1"])')) return;
+
+      var rect = activePanel.getBoundingClientRect();
+      drag = {
+        header: header,
+        panel: activePanel,
+        pointerId: event.pointerId,
+        offsetX: event.clientX - rect.left,
+        offsetY: event.clientY - rect.top,
+        left: rect.left,
+        top: rect.top,
+        moved: false
+      };
+      try { header.setPointerCapture(event.pointerId); } catch (e) {}
+      event.preventDefault();
+    }, true);
+
+    doc.addEventListener('pointermove', function (event) {
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      var position = applyPosition(drag.panel, event.clientX - drag.offsetX, event.clientY - drag.offsetY, false);
+      if (Math.abs(position.left - drag.left) < 1 && Math.abs(position.top - drag.top) < 1) return;
+      drag.moved = true;
+      drag.left = position.left;
+      drag.top = position.top;
+      try { win.sessionStorage.setItem(storageKey, JSON.stringify(position)); } catch (e) {}
+      doc.documentElement.classList.add('arex-dragging');
+      event.preventDefault();
+    }, { capture: true, passive: false });
+
+    function finishDrag(event) {
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      var completedDrag = drag;
+      drag = null;
+      doc.documentElement.classList.remove('arex-dragging');
+      if (completedDrag.moved) {
+        applyPosition(completedDrag.panel, completedDrag.left, completedDrag.top, true);
+      }
+      try { completedDrag.header.releasePointerCapture(completedDrag.pointerId); } catch (e) {}
+    }
+
+    doc.addEventListener('pointerup', finishDrag, true);
+    doc.addEventListener('pointercancel', finishDrag, true);
+    function reajustarPosicion() {
+      var activePanel = panelActual();
+      if (!activePanel) return;
+      var position = readPosition();
+      if (position) {
+        applyPosition(activePanel, position.left, position.top, true);
+      } else if (activePanel.style.left || activePanel.style.top) {
+        var rect = activePanel.getBoundingClientRect();
+        applyPosition(activePanel, rect.left, rect.top, true);
+      }
+    }
+    win.addEventListener('resize', reajustarPosicion);
+    if (win.visualViewport) {
+      win.visualViewport.addEventListener('resize', reajustarPosicion);
+      win.visualViewport.addEventListener('scroll', reajustarPosicion);
+    }
+  }
+
   function bajar() {
     try {
-      var doc = window.parent.document;
       var raiz = doc.querySelector('.st-key-arex_msgs');
       if (!raiz) return;
       var nodos = [raiz].concat(Array.prototype.slice.call(raiz.querySelectorAll('*')));
       nodos.forEach(function (n) {
-        var o = window.parent.getComputedStyle(n).overflowY;
+        var o = win.getComputedStyle(n).overflowY;
         if ((o === 'auto' || o === 'scroll') && n.scrollHeight > n.clientHeight) {
           n.scrollTo({ top: n.scrollHeight, behavior: 'smooth' });
         }
@@ -302,15 +439,25 @@ def _iniciar() -> None:
 
 
 def _alternar() -> None:
+    if st.session_state["arex_abierto"]:
+        _cancelar_lectura()
     st.session_state["arex_abierto"] = not st.session_state["arex_abierto"]
     st.session_state["arex_saludo_visto"] = True
 
 
+def _cancelar_lectura() -> None:
+    st.session_state["arex_tts_cancel_epoch"] = int(st.session_state.get("arex_tts_cancel_epoch", 0)) + 1
+
+
 def _cerrar() -> None:
+    _cancelar_lectura()
     st.session_state["arex_abierto"] = False
 
 
 def _nueva_conversacion() -> None:
+    _cancelar_lectura()
+    st.session_state["arex_conversacion_id"] = int(st.session_state.get("arex_conversacion_id", 0)) + 1
+    st.session_state.pop("arex_tts_auto_pendiente", None)
     st.session_state["arex_historial"] = [{"role": "assistant", "content": _mensaje_bienvenida()}]
     st.session_state.pop("arex_resaltado_card", None)
 
@@ -332,6 +479,27 @@ def _globo_saludo() -> None:
             "Soy Arex, tu asistente de compras. ¿Te ayudo a revisar el inventario?</div>",
             unsafe_allow_html=True,
         )
+
+
+def _entrada_chat():
+    microfono_activo = st.session_state.get("cfg_voz_mic") is not False
+    if STREAMLIT_VOZ_DISPONIBLE and microfono_activo:
+        return st.chat_input(
+            "Pregúntale a Arex…",
+            key="arex_pregunta",
+            accept_audio=True,
+            audio_sample_rate=16000,
+            max_upload_size=MAX_AUDIO_BYTES // (1024 * 1024),
+        )
+    return st.chat_input("Pregúntale a Arex…", key="arex_pregunta")
+
+
+def _tomar_lectura_automatica(indice: int) -> bool:
+    pendiente = st.session_state.get("arex_tts_auto_pendiente")
+    if pendiente != indice:
+        return False
+    st.session_state.pop("arex_tts_auto_pendiente", None)
+    return st.session_state.get("cfg_voz_auto") is True
 
 
 def _panel() -> None:
@@ -367,20 +535,60 @@ def _panel() -> None:
         mensajes = st.container(height=260, border=False, key="arex_msgs")
 
         with st.container(key="arex_foot"):
-            escrito = st.chat_input("Pregúntale a Arex…", key="arex_pregunta")
+            entrada = _entrada_chat()
             st.markdown(
                 '<div class="arex-nota">Arex analiza los datos de esta sesión. '
-                "Verifica sus recomendaciones antes de decidir una compra.</div>",
+                "El audio se envía a Google para transcribirlo; no se almacena. Verifica sus recomendaciones antes de decidir una compra.</div>",
                 unsafe_allow_html=True,
             )
 
-    pregunta = st.session_state.pop("arex_cola", None) or escrito
+    en_cola = st.session_state.pop("arex_cola", None)
+    if en_cola is not None or entrada is not None:
+        _cancelar_lectura()
+    pregunta = en_cola
+    pregunta_por_voz = False
+    error_audio = None
+    if en_cola is None:
+        texto, audio = normalizar_entrada_chat(entrada)
+        pregunta = texto or None
+        if audio is not None and not texto and st.session_state.get("cfg_voz_mic") is not False:
+            try:
+                tamano_audio = int(getattr(audio, "size", 0) or 0)
+            except (TypeError, ValueError, OverflowError):
+                tamano_audio = 0
+            if tamano_audio > MAX_AUDIO_BYTES:
+                error_audio = "El audio supera el tamaño máximo de 10 MB. Graba un mensaje más corto."
+            elif not obtener_api_key():
+                error_audio = "API Key pendiente. Configura GEMINI_API_KEY en Configuraciones → Agente Arex · Gemini."
+            else:
+                try:
+                    audio_bytes = audio.getvalue() if hasattr(audio, "getvalue") else bytes(audio)
+                    validar_audio_wav(audio_bytes)
+                    with st.spinner("Transcribiendo audio…"):
+                        transcripcion = transcribir_audio_arex(audio_bytes)
+                    if not transcripcion:
+                        error_audio = "No te escuché bien, ¿puedes repetirlo?"
+                    else:
+                        pregunta = transcripcion
+                        pregunta_por_voz = True
+                except ValueError as exc:
+                    error_audio = str(exc)
+                except Exception:
+                    error_audio = "No pude transcribir el audio. Revisa tu conexión e inténtalo de nuevo o escribe tu pregunta."
+    if error_audio:
+        st.session_state["arex_historial"].append({"role": "assistant", "content": error_audio})
+        st.rerun()
 
     with mensajes:
-        for item in historial[-12:]:
+        inicio = max(0, len(historial) - 12)
+        for indice_historial, item in enumerate(historial[inicio:], start=inicio):
             avatar = "🤖" if item["role"] == "assistant" else None
             with st.chat_message(item["role"], avatar=avatar):
                 st.markdown(item["content"])
+                if item["role"] == "assistant":
+                    mensaje_id = f"{st.session_state.get('arex_conversacion_id', 0)}_{indice_historial}"
+                    leer_automaticamente = _tomar_lectura_automatica(indice_historial)
+                    render_lector(mensaje_id, item["content"], automatico=leer_automaticamente)
 
         if not pregunta and len(historial) <= 1:
             st.markdown('<div class="arex-sug-t">Prueba preguntando</div>', unsafe_allow_html=True)
@@ -391,15 +599,34 @@ def _panel() -> None:
 
         if pregunta:
             previo = list(historial)
-            historial.append({"role": "user", "content": pregunta})
+            mensaje_usuario = f"🎤 {pregunta}" if pregunta_por_voz else pregunta
+            historial.append({"role": "user", "content": mensaje_usuario})
             with st.chat_message("user"):
-                st.markdown(pregunta)
+                st.markdown(mensaje_usuario)
             limpiar_turno()
             st.session_state.pop("arex_resaltado_card", None)  # el resalte anterior se retira con cada pregunta
             with st.chat_message("assistant", avatar="🤖"):
                 escribiendo = st.empty()
                 escribiendo.markdown('<div class="arex-typing"><span></span><span></span><span></span></div>',
                                      unsafe_allow_html=True)
+                usar_stream_tts = all(
+                    st.session_state.get(clave) is True
+                    for clave in ("cfg_voz_tts", "cfg_voz_auto", "cfg_voz_stream")
+                )
+                respuesta_id = f"{st.session_state.get('arex_conversacion_id', 0)}_{len(historial)}"
+                respuesta_parcial = ""
+                frases_tts: list[str] = []
+                segmentador = SegmentadorTTS() if usar_stream_tts else None
+                lector_stream = st.empty() if usar_stream_tts else None
+                inicio_stream = 0.0
+                metricas_tts: dict[str, float] = {}
+
+                def marcar_primer_segmento() -> None:
+                    if "primer_segmento_ms" not in metricas_tts:
+                        metricas_tts["primer_segmento_ms"] = round(
+                            (time.perf_counter() - inicio_stream) * 1000, 2,
+                        )
+
                 try:
                     contexto = construir_contexto(
                         st.session_state.get("df"),
@@ -408,14 +635,54 @@ def _panel() -> None:
                         st.session_state.get("cfg_moneda", "US$"),
                         st.session_state.get("cfg_empresa", ""),
                     )
-                    respuesta = consultar_arex(pregunta, contexto, previo)
+                    if usar_stream_tts:
+                        render_lector_stream(
+                            lector_stream, respuesta_id, frases_tts, terminado=False, metricas=metricas_tts,
+                        )
+                        inicio_stream = time.perf_counter()
+                        for fragmento in consultar_arex_stream(pregunta, contexto, previo):
+                            if "primer_texto_ms" not in metricas_tts:
+                                metricas_tts["primer_texto_ms"] = round((time.perf_counter() - inicio_stream) * 1000, 2)
+                            respuesta_parcial += fragmento
+                            escribiendo.markdown(respuesta_parcial)
+                            nuevas_frases = segmentador.alimentar(fragmento)
+                            if nuevas_frases:
+                                marcar_primer_segmento()
+                                frases_tts.extend(nuevas_frases)
+                                render_lector_stream(
+                                    lector_stream, respuesta_id, frases_tts, terminado=False,
+                                    metricas=metricas_tts,
+                                )
+                                _bajar_al_final()
+                        nuevas_frases = segmentador.finalizar()
+                        if nuevas_frases:
+                            marcar_primer_segmento()
+                        frases_tts.extend(nuevas_frases)
+                        respuesta = respuesta_parcial
+                        render_lector_stream(
+                            lector_stream, respuesta_id, frases_tts, terminado=True, metricas=metricas_tts,
+                        )
+                    else:
+                        respuesta = consultar_arex(pregunta, contexto, previo)
                 except Exception as exc:  # se conserva en el historial para que no desaparezca
-                    respuesta = f"⚠️ No pude completar el análisis: {exc}"
-                escribiendo.empty()
+                    detalle = str(exc) if isinstance(exc, RuntimeError) else "No pude conectar con Gemini. Revisa la conexión e inténtalo de nuevo."
+                    respuesta = f"{respuesta_parcial}\n\n⚠️ {detalle}".strip() if respuesta_parcial else f"⚠️ No pude completar el análisis: {detalle}"
+                    if segmentador is not None:
+                        nuevas_frases = segmentador.finalizar()
+                        if nuevas_frases:
+                            marcar_primer_segmento()
+                        frases_tts.extend(nuevas_frases)
+                        render_lector_stream(
+                            lector_stream, respuesta_id, frases_tts, terminado=True, metricas=metricas_tts,
+                        )
+                escribiendo.markdown(respuesta)
             cambios = st.session_state.pop("arex_cambios_turno", [])
             if cambios:
                 respuesta += "\n\n🛠️ **Cambios aplicados:** " + "; ".join(cambios) + ". Puedes revertir los datos con ↩️."
+            escribiendo.markdown(respuesta)
             historial.append({"role": "assistant", "content": respuesta})
+            if st.session_state.get("cfg_voz_auto") is True and not usar_stream_tts:
+                st.session_state["arex_tts_auto_pendiente"] = len(historial) - 1
             st.rerun()
 
         _bajar_al_final()

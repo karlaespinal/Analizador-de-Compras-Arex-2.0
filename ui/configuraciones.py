@@ -212,4 +212,7 @@ def render() -> None:
     espacio(6)
     _configuracion_arex()
     espacio(6)
+    from ui.voz import render_configuracion as render_configuracion_voz
+    render_configuracion_voz()
+    espacio(6)
     _conexion_bd()

@@ -34,7 +34,7 @@ class PruebasAnimacionLogin(unittest.TestCase):
         self.assertIn("prefers-reduced-motion", contenedor.contenido)
 
     def _app_login(self, cliente):
-        app_path = Path(__file__).resolve().parents[1] / "app.py"
+        app_path = Path(__file__).resolve().parents[1] / "streamlit_app.py"
         app = AppTest.from_file(str(app_path))
         with patch.object(auth_session, "obtener_cliente_supabase", return_value=cliente):
             app.run(timeout=20)

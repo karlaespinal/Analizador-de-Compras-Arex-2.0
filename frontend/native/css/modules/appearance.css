@@ -1,0 +1,37 @@
+.appearance-settings { display: grid; gap: 18px; }
+.appearance-settings > h2 { margin: -12px 0 0; color: var(--text-strong); font-size: 1.35rem; }
+.appearance-description, .appearance-help { margin: -10px 0 0; color: var(--muted-strong); font-size: .86rem; line-height: 1.55; }
+.appearance-font-section, .appearance-size-section { display: grid; gap: 10px; }
+.appearance-font-section h3, .appearance-size-section h3 { margin: 0; color: var(--text-strong); font-size: 1rem; }
+.appearance-font-section > .appearance-help { margin-top: -7px; }
+.appearance-font-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
+.appearance-font-option { display: grid; min-width: 0; gap: 7px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--text-strong); text-align: left; cursor: pointer; transition: border-color .15s ease, background .15s ease, box-shadow .15s ease; }
+.appearance-font-option:hover { border-color: var(--accent); }
+.appearance-font-option--selected { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent); }
+.appearance-font-option strong { font-size: .86rem; font-weight: 650; }
+.appearance-font-recommended { margin-top: -5px; color: var(--accent-dark); font-size: .72rem; font-weight: 650; }
+.appearance-font-option span { color: var(--muted-strong); font-size: 1.15rem; }
+.appearance-size-row { display: grid; grid-template-columns: 38px minmax(120px, 1fr) 38px auto; align-items: center; gap: 10px; }
+.appearance-size-row input[type="range"] { width: 100%; accent-color: var(--accent); }
+.appearance-size-step { display: grid; width: 36px; height: 36px; place-items: center; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text-strong); font: inherit; font-size: 1.2rem; cursor: pointer; }
+.appearance-size-step:disabled { opacity: .45; cursor: default; }
+.appearance-size-value { min-width: 48px; color: var(--text-strong); font-variant-numeric: tabular-nums; font-weight: 700; }
+.appearance-preview { display: grid; gap: 10px; padding: 16px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-soft); }
+.appearance-preview h3 { margin: -7px 0 0; color: var(--text-strong); font-size: 1.3rem; line-height: 1.25; }
+.appearance-preview-subtitle { margin: 0; color: var(--accent-dark); font-size: .9rem; font-weight: 650; }
+.appearance-preview-paragraph { max-width: 760px; margin: 0; color: var(--muted-strong); font-size: 1rem; line-height: 1.6; }
+.appearance-preview-controls { display: grid; grid-template-columns: auto minmax(180px, 1fr); align-items: end; gap: 12px; }
+.appearance-preview-controls .native-field { max-width: 360px; }
+.appearance-preview-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(170px, .7fr); gap: 12px; }
+.appearance-preview-table-wrap { overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.appearance-preview-table { width: 100%; border-collapse: collapse; color: var(--text); font-size: .9rem; }
+.appearance-preview-table th, .appearance-preview-table td { padding: 9px 11px; border-bottom: 1px solid var(--line); text-align: left; }
+.appearance-preview-table th { background: var(--surface-soft); color: var(--muted-strong); font-weight: 650; }
+.appearance-preview-table tr:last-child td { border-bottom: 0; }
+.appearance-preview-kpi { display: grid; align-content: space-between; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 9px; background: var(--surface); }
+.appearance-preview-kpi span { color: var(--muted); font-size: .72rem; font-weight: 700; letter-spacing: .05em; }
+.appearance-preview-kpi strong { color: var(--text-strong); font-size: 1.4rem; font-variant-numeric: tabular-nums; }
+.appearance-preview-kpi small { color: var(--muted-strong); font-size: .8rem; }
+.appearance-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 9px; }
+@media (max-width: 900px) { .appearance-font-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) { .appearance-settings { gap: 14px; } .appearance-font-grid { grid-template-columns: 1fr; } .appearance-preview-controls, .appearance-preview-grid { grid-template-columns: 1fr; } .appearance-preview-controls .native-field { max-width: none; } .appearance-actions > button { flex: 1 1 100%; } }

@@ -8,9 +8,15 @@ MEDIA_MOVIL_SIMPLE = "Media móvil simple"
 MEDIA_MOVIL_PONDERADA = "Media móvil ponderada"
 SUAVIZAMIENTO_EXPONENCIAL = "Suavizamiento exponencial simple"
 METODOS_FORECAST = (MEDIA_MOVIL_SIMPLE, MEDIA_MOVIL_PONDERADA, SUAVIZAMIENTO_EXPONENCIAL)
+HOLT = "Holt amortiguado"
+HOLT_WINTERS = "Holt-Winters aditivo"
+CROSTON = "Croston"
+SBA = "Croston SBA"
+TODOS_METODOS_FORECAST = (*METODOS_FORECAST, HOLT, HOLT_WINTERS, CROSTON, SBA)
 
 MINIMO_ENTRENAMIENTO = 3
 MINIMO_VALIDACIONES = 3
+MAX_BACKTEST_ORIGINS = 12
 
 
 def construir_serie_producto(df: pd.DataFrame, columna_codigo: str, codigo: str,
@@ -105,24 +111,113 @@ def resumir_tendencia(serie) -> dict:
 def _pronostico_suavizamiento(valores: np.ndarray, horizonte: int) -> dict:
     if len(valores) < MINIMO_ENTRENAMIENTO:
         raise ValueError("El suavizamiento exponencial requiere al menos 3 periodos históricos.")
-    try:
-        from statsmodels.tsa.holtwinters import SimpleExpSmoothing
-    except ImportError as exc:
-        raise ImportError("Instala statsmodels para usar suavizamiento exponencial simple.") from exc
-
-    modelo = SimpleExpSmoothing(valores, initialization_method="estimated")
-    ajuste = modelo.fit(optimized=True)
-    predicciones = np.asarray(ajuste.forecast(horizonte), dtype="float64")
-    if not np.isfinite(predicciones).all():
-        raise ValueError("Statsmodels no pudo obtener un pronóstico finito para este histórico.")
-    alfa = ajuste.params.get("smoothing_level")
+    candidatos = np.linspace(0.01, 0.99, 99)
+    mejor_error = float("inf")
+    mejor_alfa = 0.3
+    mejor_nivel = float(valores[0])
+    for alfa in candidatos:
+        nivel = float(valores[0])
+        errores = []
+        for observado in valores[1:]:
+            errores.append(float(observado) - nivel)
+            nivel = float(alfa * observado + (1 - alfa) * nivel)
+        error = float(np.dot(errores, errores))
+        if error < mejor_error:
+            mejor_error, mejor_alfa, mejor_nivel = error, float(alfa), nivel
     return {
-        "predicciones": predicciones.tolist(),
-        "alpha": None if alfa is None else float(alfa),
+        "predicciones": [max(0.0, mejor_nivel)] * horizonte,
+        "alpha": mejor_alfa,
     }
 
 
-def calcular_pronostico(serie, metodo: str, horizonte: int = 1, ventana: int = 3) -> dict:
+def _ajustar_holt(valores: np.ndarray, horizonte: int) -> dict:
+    if len(valores) < MINIMO_ENTRENAMIENTO:
+        raise ValueError("Holt requiere al menos 3 periodos históricos.")
+    mejor = None
+    for alfa in (0.1, 0.3, 0.5, 0.7, 0.9):
+        for beta in (0.1, 0.3, 0.5, 0.7, 0.9):
+            for phi in (0.8, 0.9, 0.98):
+                nivel = float(valores[0])
+                tendencia = float(valores[1] - valores[0])
+                errores = []
+                for observado in valores[1:]:
+                    estimado = nivel + phi * tendencia
+                    errores.append(float(observado) - estimado)
+                    nuevo_nivel = alfa * float(observado) + (1 - alfa) * estimado
+                    tendencia = beta * (nuevo_nivel - nivel) + (1 - beta) * phi * tendencia
+                    nivel = nuevo_nivel
+                error = float(np.dot(errores, errores))
+                if mejor is None or error < mejor[0]:
+                    mejor = (error, alfa, beta, phi, nivel, tendencia)
+    _, alfa, beta, phi, nivel, tendencia = mejor
+    predicciones = []
+    acumulado = 0.0
+    for paso in range(1, horizonte + 1):
+        acumulado += phi ** paso
+        predicciones.append(max(0.0, float(nivel + acumulado * tendencia)))
+    return {"predicciones": predicciones, "alpha": alfa, "beta": beta, "phi": phi}
+
+
+def _ajustar_holt_winters(valores: np.ndarray, horizonte: int) -> dict:
+    temporada = 12
+    if len(valores) < temporada * 2:
+        raise ValueError("Holt-Winters requiere al menos 24 periodos para observar dos ciclos anuales.")
+
+    primeras_temporadas = valores[:temporada * 2].reshape(2, temporada)
+    media_global = float(primeras_temporadas.mean())
+    estacionalidad = (primeras_temporadas.mean(axis=0) - media_global).astype("float64")
+    nivel = float(primeras_temporadas[0].mean())
+    tendencia = float((primeras_temporadas[1].mean() - nivel) / temporada)
+    mejor = None
+    for alfa in (0.2, 0.4, 0.6, 0.8):
+        for beta in (0.2, 0.4, 0.6, 0.8):
+            for gamma in (0.2, 0.4, 0.6, 0.8):
+                local_level = nivel
+                local_trend = tendencia
+                local_season = estacionalidad.copy()
+                errores = []
+                for indice in range(temporada, len(valores)):
+                    slot = indice % temporada
+                    anterior = local_level
+                    pronostico = anterior + local_trend + local_season[slot]
+                    observado = float(valores[indice])
+                    errores.append(observado - pronostico)
+                    local_level = alfa * (observado - local_season[slot]) + (1 - alfa) * (anterior + local_trend)
+                    local_trend = beta * (local_level - anterior) + (1 - beta) * local_trend
+                    local_season[slot] = gamma * (observado - local_level) + (1 - gamma) * local_season[slot]
+                error = float(np.dot(errores, errores))
+                if mejor is None or error < mejor[0]:
+                    mejor = (error, alfa, beta, gamma, local_level, local_trend, local_season)
+    _, alfa, beta, gamma, nivel, tendencia, estacionalidad = mejor
+    predicciones = [
+        max(0.0, float(nivel + (paso + 1) * tendencia + estacionalidad[(len(valores) + paso) % temporada]))
+        for paso in range(horizonte)
+    ]
+    return {"predicciones": predicciones, "alpha": alfa, "beta": beta, "gamma": gamma, "temporada": temporada}
+
+
+def _pronostico_croston(valores: np.ndarray, horizonte: int, sba: bool = False) -> dict:
+    if np.any(valores < 0):
+        raise ValueError("Croston requiere ventas no negativas.")
+    ocurrencias = np.flatnonzero(valores > 0)
+    if not len(ocurrencias):
+        raise ValueError("Croston no está disponible porque el histórico no tiene demanda positiva.")
+    alfa = 0.1
+    primera = int(ocurrencias[0])
+    demanda = float(valores[primera])
+    intervalo = float(primera + 1)
+    previo = primera
+    for indice in ocurrencias[1:]:
+        distancia = float(indice - previo)
+        demanda = alfa * float(valores[indice]) + (1 - alfa) * demanda
+        intervalo = alfa * distancia + (1 - alfa) * intervalo
+        previo = int(indice)
+    correccion = 1 - alfa / 2 if sba else 1.0
+    estimacion = max(0.0, correccion * demanda / intervalo)
+    return {"predicciones": [estimacion] * horizonte, "alpha": alfa, "demanda_nivel": demanda, "intervalo": intervalo}
+
+
+def calcular_pronostico(serie, metodo: str, horizonte: int = 1, ventana: int = 12) -> dict:
     """Pronostica de 1 a 3 periodos mensuales con uno de los métodos admitidos."""
     valores = _valores_serie(serie)
     try:
@@ -131,23 +226,23 @@ def calcular_pronostico(serie, metodo: str, horizonte: int = 1, ventana: int = 3
         raise ValueError("El horizonte debe ser de 1, 2 o 3 meses.") from exc
     if periodos not in (1, 2, 3):
         raise ValueError("El horizonte debe ser de 1, 2 o 3 meses.")
+    if np.any(valores < 0):
+        raise ValueError("El histórico contiene ventas negativas; corrige esos datos antes de pronosticar.")
 
-    if metodo == MEDIA_MOVIL_SIMPLE:
+    if metodo in (MEDIA_MOVIL_SIMPLE, MEDIA_MOVIL_PONDERADA):
         try:
             solicitada = int(ventana)
         except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError("La ventana de la media móvil debe ser 3, 6 o 12 meses.") from exc
         if solicitada not in (3, 6, 12):
             raise ValueError("La ventana de la media móvil debe ser 3, 6 o 12 meses.")
-        ventana_efectiva = min(solicitada, len(valores))
-        estimacion = float(np.mean(valores[-ventana_efectiva:]))
-        return {
-            "predicciones": [estimacion] * periodos,
-            "ventana_efectiva": ventana_efectiva,
-        }
-
-    if metodo == MEDIA_MOVIL_PONDERADA:
-        usados = min(3, len(valores))
+        usados = min(solicitada, len(valores))
+        if metodo == MEDIA_MOVIL_SIMPLE:
+            estimacion = float(np.mean(valores[-usados:]))
+            return {
+                "predicciones": [estimacion] * periodos,
+                "ventana_efectiva": usados,
+            }
         pesos = np.arange(1, usados + 1, dtype="float64")
         ponderaciones = pesos / pesos.sum()
         estimacion = float(np.dot(valores[-usados:], ponderaciones))
@@ -159,11 +254,19 @@ def calcular_pronostico(serie, metodo: str, horizonte: int = 1, ventana: int = 3
 
     if metodo == SUAVIZAMIENTO_EXPONENCIAL:
         return _pronostico_suavizamiento(valores, periodos)
+    if metodo == HOLT:
+        return _ajustar_holt(valores, periodos)
+    if metodo == HOLT_WINTERS:
+        return _ajustar_holt_winters(valores, periodos)
+    if metodo == CROSTON:
+        return _pronostico_croston(valores, periodos)
+    if metodo == SBA:
+        return _pronostico_croston(valores, periodos, sba=True)
 
     raise ValueError(f"Método de pronóstico no admitido: {metodo}.")
 
 
-def evaluar_metodo(serie, metodo: str, ventana: int = 3) -> dict:
+def evaluar_metodo(serie, metodo: str, ventana: int = 12) -> dict:
     """Evalúa predicciones de un paso con origen móvil y solo datos previos al objetivo."""
     valores = _valores_serie(serie)
     origenes = max(0, len(valores) - MINIMO_ENTRENAMIENTO)
@@ -174,6 +277,8 @@ def evaluar_metodo(serie, metodo: str, ventana: int = 3) -> dict:
         "mae": None,
         "wape": None,
         "bias": None,
+        "error_std": None,
+        "backtest": [],
         "motivo": None,
     }
     if origenes < MINIMO_VALIDACIONES:
@@ -182,8 +287,10 @@ def evaluar_metodo(serie, metodo: str, ventana: int = 3) -> dict:
 
     reales = []
     predichos = []
+    pronosticos_historicos = []
     errores = []
-    for objetivo in range(MINIMO_ENTRENAMIENTO, len(valores)):
+    primer_objetivo = max(MINIMO_ENTRENAMIENTO, len(valores) - MAX_BACKTEST_ORIGINS)
+    for objetivo in range(primer_objetivo, len(valores)):
         try:
             prediccion = calcular_pronostico(
                 valores[:objetivo], metodo, horizonte=1, ventana=ventana,
@@ -193,6 +300,11 @@ def evaluar_metodo(serie, metodo: str, ventana: int = 3) -> dict:
             continue
         reales.append(float(valores[objetivo]))
         predichos.append(float(prediccion))
+        pronosticos_historicos.append({
+            "indice": objetivo,
+            "real": float(valores[objetivo]),
+            "pronostico": float(prediccion),
+        })
 
     if len(reales) < MINIMO_VALIDACIONES:
         resultado["validaciones"] = len(reales)
@@ -212,11 +324,13 @@ def evaluar_metodo(serie, metodo: str, ventana: int = 3) -> dict:
               if total_absoluto_real > 0 else None),
         bias=(float(diferencias.sum() / total_real * 100)
               if abs(total_real) > np.finfo("float64").eps else None),
+        error_std=(float(np.std(diferencias, ddof=1)) if len(diferencias) > 1 else 0.0),
+        backtest=pronosticos_historicos,
     )
     return resultado
 
 
-def comparar_metodos(serie, ventana: int = 3) -> dict:
+def comparar_metodos(serie, ventana: int = 12) -> dict:
     """Compara los métodos; declara menor MAE solo si los tres se evaluaron válidamente."""
     resultados = [evaluar_metodo(serie, metodo, ventana) for metodo in METODOS_FORECAST]
     if all(resultado["disponible"] for resultado in resultados):
@@ -225,3 +339,87 @@ def comparar_metodos(serie, ventana: int = 3) -> dict:
     else:
         mejor_metodo = None
     return {"resultados": resultados, "mejor_metodo": mejor_metodo}
+
+
+def comparar_modelos(serie, ventana: int = 12) -> dict:
+    """Compara solo los modelos con validación temporal suficiente y no declara empates inválidos."""
+    comportamiento = resumir_estadisticas(serie)["comportamiento"]
+    resultados = []
+    for metodo in TODOS_METODOS_FORECAST:
+        if metodo in (CROSTON, SBA) and comportamiento != "Demanda intermitente":
+            resultados.append({
+                "metodo": metodo, "disponible": False, "validaciones": 0, "mae": None,
+                "wape": None, "bias": None, "error_std": None,
+                "motivo": "Reservado para series clasificadas como demanda intermitente.",
+            })
+        else:
+            resultados.append(evaluar_metodo(serie, metodo, ventana))
+    disponibles = [resultado for resultado in resultados if resultado["disponible"]]
+    mejor_metodo = None
+    criterio = None
+    motivo = "No hay dos modelos con validación temporal suficiente para una comparación válida."
+    if len(disponibles) >= 2:
+        if all(resultado["wape"] is not None for resultado in disponibles):
+            criterio = "WAPE"
+            mejor_valor = min(resultado["wape"] for resultado in disponibles)
+            ganadores = [resultado for resultado in disponibles if np.isclose(resultado["wape"], mejor_valor)]
+        else:
+            criterio = "MAE"
+            mejor_valor = min(resultado["mae"] for resultado in disponibles)
+            ganadores = [resultado for resultado in disponibles if np.isclose(resultado["mae"], mejor_valor)]
+        if len(ganadores) == 1:
+            mejor_metodo = ganadores[0]["metodo"]
+            motivo = None
+        else:
+            motivo = f"Empate entre {len(ganadores)} modelos en {criterio}; no se declara ganador único."
+    return {"resultados": resultados, "mejor_metodo": mejor_metodo, "criterio": criterio, "motivo": motivo}
+
+
+def resumir_estadisticas(serie) -> dict:
+    """Calcula medidas descriptivas sobre periodos observados, sin completar faltantes."""
+    valores = _valores_serie(serie)
+    tendencia = resumir_tendencia(valores)
+    promedio = float(np.mean(valores))
+    desviacion = float(np.std(valores, ddof=1)) if len(valores) > 1 else 0.0
+    coeficiente = desviacion / abs(promedio) if abs(promedio) > np.finfo("float64").eps else None
+    positivos = int(np.count_nonzero(valores > 0))
+    adi = len(valores) / positivos if positivos else None
+    cv_demanda = (
+        float(np.std(valores[valores > 0], ddof=1) / abs(np.mean(valores[valores > 0])))
+        if positivos > 1 and np.mean(valores[valores > 0]) != 0 else None
+    )
+    comportamiento = "Datos insuficientes"
+    if positivos == 0:
+        comportamiento = "Sin demanda observable"
+    elif len(valores) >= 4:
+        if adi is not None and adi >= 1.32:
+            comportamiento = "Demanda intermitente"
+        elif len(valores) >= 24:
+            primero, segundo = valores[:-12], valores[12:]
+            correlacion = float(np.corrcoef(primero, segundo)[0, 1]) if np.std(primero) and np.std(segundo) else 0.0
+            estacionalidad = float(np.std(valores.reshape(-1, 12).mean(axis=0))) if len(valores) % 12 == 0 else 0.0
+            if correlacion >= 0.7 and estacionalidad > abs(promedio) * 0.1:
+                comportamiento = "Demanda estacional"
+        if comportamiento == "Datos insuficientes":
+            x = np.arange(len(valores), dtype="float64")
+            pendiente = float(np.polyfit(x, valores, 1)[0])
+            estimados = pendiente * x + float(np.mean(valores - pendiente * x))
+            variacion_ajustada = float((estimados[-1] - estimados[0]) / abs(promedio) * 100) if promedio else 0.0
+            suma_total = float(np.sum((valores - promedio) ** 2))
+            r_cuadrado = 1 - float(np.sum((valores - estimados) ** 2)) / suma_total if suma_total else 1.0
+            if abs(variacion_ajustada) >= 15 and r_cuadrado >= 0.35:
+                comportamiento = "Demanda creciente" if pendiente > 0 else "Demanda decreciente"
+            elif coeficiente is not None and coeficiente <= 0.5:
+                comportamiento = "Demanda estable"
+            else:
+                comportamiento = "Demanda irregular"
+    return {
+        **tendencia,
+        "promedio_mensual": promedio,
+        "desviacion_estandar": desviacion,
+        "coeficiente_variacion": coeficiente,
+        "periodos_con_demanda": positivos,
+        "adi": adi,
+        "cv_demanda": cv_demanda,
+        "comportamiento": comportamiento,
+    }

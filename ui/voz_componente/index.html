@@ -1,0 +1,25 @@
+<main class="arex-voz" aria-live="polite">
+  <section id="lector" hidden>
+    <button id="escuchar" type="button" aria-label="Escuchar respuesta de Arex">🔊 Escuchar</button>
+    <button id="detener" type="button" aria-label="Detener lectura" hidden>⏹ Detener</button>
+    <span id="estado-lectura" role="status" aria-live="polite"></span>
+  </section>
+  <section id="configuracion" hidden>
+    <label for="voz-select">Voz disponible en este navegador</label>
+    <select id="voz-select" aria-label="Seleccionar voz de Arex"></select>
+    <p id="aviso-voz" role="status" aria-live="polite"></p>
+    <div class="acciones">
+      <button id="probar-voz" type="button" aria-label="Probar voz">▶ Probar voz</button>
+      <button id="probar-microfono" type="button" aria-label="Probar micrófono">🎙 Probar micrófono</button>
+      <button id="actualizar" type="button">Actualizar diagnóstico</button>
+    </div>
+    <div id="resultado-microfono" role="status" aria-live="polite"></div>
+    <div id="diagnostico" aria-label="Diagnóstico del navegador">
+      <p id="diag-streamlit"></p>
+      <p id="diag-contexto"></p>
+      <p id="diag-permiso"></p>
+      <p id="diag-dispositivos"></p>
+      <p id="diag-voces"></p>
+    </div>
+  </section>
+</main>

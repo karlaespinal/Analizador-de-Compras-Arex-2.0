@@ -20,7 +20,8 @@ DRIVERS = {
 
 
 def crear_engine(motor: str, host: str, puerto: int | str, base: str,
-                 usuario: str, clave: str, extra: str = "") -> Engine:
+                 usuario: str, clave: str, extra: str = "", *, pool_size: int = 5,
+                 max_overflow: int = 10, pool_timeout: int = 30) -> Engine:
     """Construye un Engine sin concatenar credenciales manualmente."""
     if motor not in DRIVERS:
         raise ValueError("Motor de base de datos no soportado.")
@@ -50,9 +51,9 @@ def crear_engine(motor: str, host: str, puerto: int | str, base: str,
             url,
             pool_pre_ping=True,
             pool_recycle=1800,
-            pool_size=5,
-            max_overflow=10,
-            pool_timeout=30,
+            pool_size=pool_size,
+            max_overflow=max_overflow,
+            pool_timeout=pool_timeout,
             connect_args={"connect_timeout": 10} if motor == "PostgreSQL" else {},
         )
     except ModuleNotFoundError as exc:

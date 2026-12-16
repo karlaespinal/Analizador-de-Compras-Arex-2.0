@@ -1,0 +1,13 @@
+.reports-native-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 17px; }
+.reports-native-heading h1 { margin: 0; color: var(--text-strong); font-size: clamp(1.714286rem, var(--arex-font-fluid-3), 2.214286rem); letter-spacing: -.04em; }
+.reports-native-heading > div > p:last-child { margin: 7px 0 0; color: var(--muted-strong); font-size: 0.714286rem; }
+.reports-native-status { padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; color: var(--muted-strong); font-size: 0.571429rem; white-space: nowrap; }
+.reports-native-card { display: flex; flex-direction: column; gap: 12px; }
+.reports-native-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.reports-native-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.reports-native-form-grid .native-field small { color: var(--muted); font-size: 0.571429rem; font-weight: 400; }
+.reports-native-objective { grid-column: 1 / -1; }
+.reports-native-objective textarea { width: 100%; min-height: 74px; padding: 9px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface); color: var(--text); font: inherit; font-size: 0.642857rem; resize: vertical; }
+.reports-native-checkbox { display: flex; align-items: center; gap: 8px; color: var(--muted-strong); font-size: 0.642857rem; }
+.reports-native-checkbox input { accent-color: var(--accent); }
+@media (max-width: 600px) { .reports-native-heading { align-items: flex-start; flex-direction: column; } .reports-native-form-grid { grid-template-columns: 1fr; } .reports-native-objective { grid-column: 1; } }

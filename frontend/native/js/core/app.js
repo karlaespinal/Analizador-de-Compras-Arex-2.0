@@ -1,0 +1,274 @@
+import { currentRoute, navigate, observeNavigation } from './router.js'
+import { renderAuthView } from '../components/auth-view.js'
+import { renderAppShell } from '../layouts/app-shell.js?v=20261214-arex-chat'
+import { disposeNativeModule } from '../modules/module-registry.js?v=20261214-arex-chat'
+import { disposeArexChat } from '../modules/arex-chat.js?v=20261215-arex-voice'
+import {
+  getAuthState,
+  initializeAuth,
+  sendPasswordRecovery,
+  signIn,
+  signOut,
+  signUp,
+  subscribeAuth,
+  updatePassword,
+} from '../services/auth.js'
+import { getApiHealth } from '../services/api-client.js'
+import {
+  loadAppearanceForUser,
+  primeAppearanceForUser,
+  resetAppearanceForSignedOutUser,
+} from '../services/appearance.js'
+
+const root = document.querySelector('#app')
+const publicRoutes = new Set(['login', 'signup', 'recover', 'reset-password'])
+const protectedRoutes = new Set([
+  'dashboard', 'datos-lineal', 'tablas-relacionadas', 'en-vivo', 'proyectado',
+  'vendedores', 'edicion-datos', 'integracion-datos', 'analisis-ofertas',
+  'reportes', 'usuarios', 'configuraciones', 'arex-ia',
+])
+let authState = getAuthState()
+let apiStatus = 'checking'
+let apiTimer
+let pendingNotice
+let viewError = ''
+let theme = readTheme()
+let mountedRoute = ''
+let appearanceReadyUser = ''
+let appearanceLoadingUser = ''
+
+function readTheme() {
+  try { return window.localStorage.getItem('arex-native-theme') === 'dark' ? 'dark' : 'light' } catch { return 'light' }
+}
+
+function applyTheme() {
+  document.documentElement.dataset.theme = theme
+  try { window.localStorage.setItem('arex-native-theme', theme) } catch { /* La preferencia sigue activa durante esta sesión. */ }
+}
+
+function loadingView(message) {
+  const card = document.createElement('section')
+  card.className = 'startup-state-card'
+  const title = document.createElement('strong')
+  title.textContent = 'AREX 2.0'
+  const detail = document.createElement('p')
+  detail.textContent = message
+  card.append(title, detail)
+  const state = document.createElement('main')
+  state.className = 'startup-state'
+  state.append(card)
+  root.replaceChildren(state)
+}
+
+function setApiPolling(active) {
+  if (!active) {
+    if (apiTimer) window.clearInterval(apiTimer)
+    apiTimer = undefined
+    return
+  }
+  if (apiTimer) return
+  const check = async () => {
+    let nextStatus = 'online'
+    try { await getApiHealth() } catch { nextStatus = 'offline' }
+    if (nextStatus !== apiStatus) {
+      apiStatus = nextStatus
+      if (authState.session && !authState.loading) render()
+    }
+  }
+  void check()
+  apiTimer = window.setInterval(check, 15000)
+}
+
+function friendlyAuthError(error, mode) {
+  const message = error instanceof Error ? error.message.toLowerCase() : ''
+  if (message.includes('invalid login credentials')) return 'El correo o la contraseña no son correctos.'
+  if (message.includes('email not confirmed')) return 'Confirma tu correo electrónico antes de iniciar sesión.'
+  if (message.includes('password should be at least') || message.includes('password is too short')) return 'La contraseña debe tener al menos 8 caracteres.'
+  if (message.includes('empresa') && (message.includes('duplicate') || message.includes('unique'))) return 'Ya existe una empresa con ese nombre y país. Contacta al administrador de esa empresa.'
+  if (mode === 'signup') return 'No se pudo crear la cuenta. Revisa los datos o intenta iniciar sesión.'
+  if (mode === 'recover') return 'No se pudo enviar el correo. Inténtalo nuevamente más tarde.'
+  if (mode === 'reset-password') return 'No se pudo actualizar la contraseña. Solicita un enlace de recuperación nuevo.'
+  return error instanceof Error ? error.message : 'No se pudo iniciar sesión. Inténtalo nuevamente.'
+}
+
+async function handleAuthSubmit(mode, values) {
+  try {
+    if (mode === 'login') {
+      await signIn(values.email, values.password)
+      return { navigate: 'dashboard' }
+    }
+    if (mode === 'signup') {
+      if (values.password.length < 8) throw new Error('La contraseña debe tener al menos 8 caracteres.')
+      if (values.password !== values.confirmPassword) throw new Error('Las contraseñas no coinciden.')
+      const data = await signUp(values)
+      if (data.session) return { navigate: 'dashboard' }
+      return {
+        navigate: 'login',
+        notice: { kind: 'success', message: 'Registro recibido. Revisa tu correo y confirma la cuenta para activar el acceso a AREX.' },
+      }
+    }
+    if (mode === 'recover') {
+      await sendPasswordRecovery(values.email)
+      return { message: 'Si el correo está registrado, recibirás instrucciones para recuperar la contraseña.' }
+    }
+    if (mode === 'reset-password') {
+      if (values.password.length < 8) throw new Error('La contraseña debe tener al menos 8 caracteres.')
+      if (values.password !== values.confirmPassword) throw new Error('Las contraseñas no coinciden.')
+      await updatePassword(values.password)
+      return {
+        navigate: 'login',
+        notice: { kind: 'success', message: 'Contraseña actualizada. Ya puedes iniciar sesión.' },
+      }
+    }
+    throw new Error('La operación solicitada no está disponible.')
+  } catch (error) {
+    throw new Error(friendlyAuthError(error, mode))
+  }
+}
+
+async function cancelRecovery() {
+  try {
+    await signOut()
+    navigate('login')
+  } catch {
+    viewError = 'No se pudo cerrar la sesión de recuperación. Inténtalo de nuevo.'
+    render()
+  }
+}
+
+function onSignOut() {
+  signOut().then(() => navigate('login')).catch(() => {
+    viewError = 'No se pudo cerrar sesión. Comprueba tu conexión e inténtalo nuevamente.'
+    render()
+  })
+}
+
+function handleNavigate(route, notice) {
+  pendingNotice = notice
+  viewError = ''
+  navigate(route)
+}
+
+function render() {
+  if (!root) return
+  applyTheme()
+  if (!authState.session) disposeArexChat()
+  if (authState.loading) {
+    loadingView('Comprobando la sesión segura…')
+    return
+  }
+
+  const userId = authState.session?.user?.id ?? ''
+  if (!userId && (appearanceReadyUser || appearanceLoadingUser)) {
+    resetAppearanceForSignedOutUser()
+    appearanceReadyUser = ''
+    appearanceLoadingUser = ''
+  }
+  if (userId && appearanceReadyUser !== userId) {
+    if (appearanceLoadingUser !== userId) {
+      appearanceLoadingUser = userId
+      primeAppearanceForUser(userId)
+      const accessToken = authState.session.access_token
+      void loadAppearanceForUser(userId, accessToken).finally(() => {
+        if (authState.session?.user?.id !== userId) return
+        appearanceReadyUser = userId
+        appearanceLoadingUser = ''
+        render()
+      })
+    }
+    loadingView('Cargando tus preferencias de apariencia…')
+    return
+  }
+
+  let route = currentRoute()
+  if (mountedRoute && mountedRoute !== route) disposeNativeModule(mountedRoute)
+  mountedRoute = route
+  if (!route) {
+    navigate(authState.session ? 'dashboard' : 'login', { replace: true })
+    return
+  }
+
+  if (authState.passwordRecovery && route !== 'reset-password') {
+    navigate('reset-password', { replace: true })
+    return
+  }
+  if (route === 'reset-password' && (!authState.passwordRecovery || !authState.session)) {
+    if (!pendingNotice) pendingNotice = { kind: 'error', message: 'Abre primero el enlace válido de recuperación enviado a tu correo.' }
+    navigate('login', { replace: true })
+    return
+  }
+
+  const isPublicRoute = publicRoutes.has(route)
+  if (!isPublicRoute && !authState.session) {
+    navigate('login', { replace: true })
+    return
+  }
+  if (authState.session && isPublicRoute && route !== 'reset-password') {
+    navigate('dashboard', { replace: true })
+    return
+  }
+  if (!isPublicRoute && !protectedRoutes.has(route)) {
+    navigate('dashboard', { replace: true })
+    return
+  }
+
+  setApiPolling(Boolean(authState.session))
+  if (isPublicRoute) {
+    const mode = route || 'login'
+    const notice = pendingNotice
+    pendingNotice = undefined
+    renderAuthView(root, {
+      mode,
+      configured: authState.configured,
+      callbackError: authState.callbackError,
+      clientError: authState.clientError,
+      notice: viewError ? { kind: 'error', message: viewError } : notice,
+      onSubmit: handleAuthSubmit,
+      onNavigate: handleNavigate,
+      onCancelRecovery: cancelRecovery,
+    })
+    return
+  }
+
+  const shellNotice = viewError
+  viewError = ''
+  renderAppShell(root, {
+    route,
+    user: authState.session.user,
+    accessToken: authState.session.access_token,
+    apiStatus,
+    theme,
+    notice: shellNotice,
+    onNavigate: (destination) => navigate(destination),
+    onToggleTheme: () => {
+      theme = theme === 'dark' ? 'light' : 'dark'
+      applyTheme()
+      render()
+    },
+    onSignOut,
+  })
+}
+
+observeNavigation(render)
+subscribeAuth((nextState) => {
+  authState = nextState
+  if (nextState.passwordRecovery && currentRoute() !== 'reset-password') {
+    navigate('reset-password', { replace: true })
+    return
+  }
+  if (nextState.session && !nextState.passwordRecovery && ['', 'login'].includes(currentRoute())) {
+    navigate('dashboard', { replace: true })
+    return
+  }
+  render()
+})
+
+initializeAuth().then(() => {
+  if (authState.session && !authState.passwordRecovery && ['', 'login'].includes(currentRoute())) {
+    navigate('dashboard', { replace: true })
+  } else {
+    render()
+  }
+}).catch(() => {
+  render()
+})

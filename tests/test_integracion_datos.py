@@ -229,7 +229,7 @@ class PruebasIntegracionDatos(unittest.TestCase):
         self.assertEqual(app.session_state["integracion_historial"], [{"nombre": "Integración previa"}])
 
     def test_app_navega_a_proyectado_tras_solicitud_de_integracion(self):
-        archivo_app = Path(__file__).resolve().parents[1] / "app.py"
+        archivo_app = Path(__file__).resolve().parents[1] / "streamlit_app.py"
         app = AppTest.from_file(str(archivo_app))
         app.session_state["_ir_a_proyectado"] = True
 

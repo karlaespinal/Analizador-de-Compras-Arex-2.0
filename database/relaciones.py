@@ -296,9 +296,13 @@ def _igual(col, valor):
     if isinstance(valor, str):
         if fam == "num":
             try:
-                n = float(valor)
-                return col == (int(n) if n.is_integer() else n)
-            except ValueError:
+                numero = Decimal(valor.strip())
+                if not numero.is_finite():
+                    raise ValueError("El valor no es un número finito.")
+                if abs(numero.adjusted()) > 128:
+                    raise ValueError("El valor numérico supera el rango seguro de comparación.")
+                return col == (int(numero) if numero == numero.to_integral_value() else numero)
+            except (ArithmeticError, ValueError):
                 return cast(col, String(4000)) == valor
         return col == valor if fam in ("txt", None) else cast(col, String(4000)) == valor
     if fam == "txt":

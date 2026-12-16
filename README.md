@@ -1,9 +1,9 @@
 # Analizador de Compra
 
-Aplicación web en Streamlit + pandas para el análisis de compras locales e internacionales
-(stock, lead time, mínimos y máximos, sugeridos, tendencias, procedencias y códigos similares).
+Aplicación heredada Streamlit + Pandas para el análisis de compras, en convivencia con AREX 2.0:
+API FastAPI y un frontend HTML/CSS/JavaScript nativo en migración incremental.
 
-**Etapa actual:** diseño visual e importación de Excel/CSV. La lógica de análisis se agrega en la siguiente etapa.
+**Estado:** `streamlit_app.py` mantiene la interfaz heredada; `app.py` exporta FastAPI; React se conserva como reversa y el frontend nativo vive en `frontend/native/`.
 
 ## Ejecutar
 
@@ -12,7 +12,7 @@ python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 # Coloca tu clave en .env: GEMINI_API_KEY=tu_clave
-streamlit run app.py
+streamlit run streamlit_app.py
 ```
 
 Ejecuta el comando desde esta carpeta (ahí vive `.streamlit/config.toml` con el tema).
@@ -65,8 +65,29 @@ Para iniciar localmente después de configurar `.env`:
 
 ```powershell
 py -m pip install -r requirements.txt
-streamlit run app.py
+streamlit run streamlit_app.py
 ```
+
+Para iniciar AREX JavaScript nativo (frontend y API en el mismo servidor), desde esta carpeta:
+
+```powershell
+py -m pip install -r backend/requirements.txt
+py -m uvicorn app:app --host 127.0.0.1 --port 8010 --reload
+```
+
+Abre `http://127.0.0.1:8010`; FastAPI sirve `frontend/native` y la API queda bajo `/api/v1` (por ejemplo, `/api/v1/health` y `/docs`). Configura `supabaseUrl`, `supabaseAnonKey` y el retorno `http://127.0.0.1:8010/` en `frontend/native/config.js`; permite esa URL en las Redirect URLs de Supabase. El frontend y la API comparten origen y no requieren CORS local. Si se aloja el frontend en otro dominio, define solo sus orígenes HTTPS exactos en `AREX_CORS_ORIGINS`. La importación del SDK Supabase está fijada a CDN y requiere acceso de red.
+## Estado del frontend JavaScript nativo
+
+- Acceso: inicio de sesión, registro con datos de empresa, verificación/recuperación por correo y actualización de contraseña con Supabase Auth.
+- Datos lineal: carga temporal CSV/Excel, vista paginada de 25 filas, búsqueda en todas las columnas y exportación CSV de los resultados coincidentes.
+- Edición de datos: once transformaciones del motor Python, historial temporal, deshacer/restaurar, control de versión y exportación CSV.
+- Integración de datos: fuentes temporales CSV/Excel, conectores compuestos, diagnóstico, uniones y exportación CSV/XLSX.
+- Tablas relacionadas: conexiones SQL de solo lectura, catálogo, relaciones, navegación y previsualización limitada de uniones.
+- Dashboard (resumen de KPIs y estado), En vivo (fuentes temporales/SQL y actualización SQL) y Proyectado (mapeo, cálculo, consulta y exportación) tienen una primera pantalla nativa conectada a FastAPI.
+- Vendedores: análisis comercial y de proveedores con mapeo editable, series mensuales, rankings y validación de calidad.
+- Reportes: configuración de cinco plantillas/profundidades y descarga PDF generada por el backend.
+- AREX IA: chat global con streaming SSE, historial durante navegación y lectura de voz; todavía no consulta datos ni ejecuta herramientas.
+- Configuraciones completas, entrada de voz, persistencia del historial y el análisis comparativo de ofertas permanecen pendientes; no se muestran datos ficticios.
 
 ## Probar con datos
 
@@ -77,7 +98,7 @@ streamlit run app.py
 El archivo de ejemplo tiene dos hojas (`Datos` y `Léeme`) para probar también el selector de hoja y la
 fila de encabezados. Se regenera con `python -m core.demo`.
 
-## Pestañas
+## Pestañas de la aplicación heredada Streamlit
 
 | Pestaña | Contenido |
 |---|---|
@@ -99,7 +120,8 @@ Las ventas mensuales se leen de columnas llamadas `Venta M-6` … `Venta M-1`.
 ## Estructura
 
 ```
-app.py                  Punto de entrada: encabezado y las 3 pestañas
+app.py                  Exporta la aplicación ASGI de FastAPI (`app:app`)
+streamlit_app.py        Punto de entrada de la interfaz heredada Streamlit
 core/
   carga.py              Lectura de Excel/CSV, limpieza, detección de columnas (sin Streamlit)
   medicion_lectura.py   Métricas de tiempo, tamaño del DataFrame y RAM del proceso
@@ -348,7 +370,7 @@ La vista previa muestra el resultado y el SQL generado. Al cargarlo, el conjunto
 ## Despliegue en Render
 
 1. Crea un servicio **Web Service** conectado al repositorio y define como **Root Directory** la carpeta que contiene `app.py`, `requirements.txt` y `.streamlit/`.
-2. Usa `pip install -r requirements.txt` como **Build Command** y `streamlit run app.py --server.address 0.0.0.0 --server.port $PORT` como **Start Command**.
+2. Usa `pip install -r requirements.txt` como **Build Command** y `streamlit run streamlit_app.py --server.address 0.0.0.0 --server.port $PORT` como **Start Command** para mantener el despliegue heredado de Streamlit.
 3. En las variables secretas del servicio configura `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_REDIRECT_URL` (URL pública de Render) y, si usas Arex con Gemini, `GEMINI_API_KEY`. Nunca incluyas `SUPABASE_SERVICE_ROLE_KEY` en el servicio Streamlit.
 4. Aplica previamente las migraciones de Supabase y permite la URL pública en Redirect URLs. Comprueba el registro, correo, login, recuperación y RLS con cuentas de prueba antes de publicar.
 

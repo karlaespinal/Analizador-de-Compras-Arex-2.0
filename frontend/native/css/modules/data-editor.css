@@ -1,0 +1,21 @@
+.editor-native-upload { display: flex; flex-direction: column; gap: 12px; }
+.editor-native-upload .data-native-options { align-items: flex-end; }
+.editor-native-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.editor-native-field { display: flex; min-width: 170px; flex-direction: column; gap: 6px; color: var(--muted-strong); font-size: 0.642857rem; font-weight: 650; }
+.editor-native-field select, .editor-native-field input { width: 100%; min-height: 34px; padding: 0 9px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface); color: var(--text); font: inherit; font-size: 0.642857rem; }
+.editor-native-field select[multiple] { min-height: 90px; padding: 5px 8px; }
+.editor-native-field small { color: var(--muted); font-size: 0.571429rem; font-weight: 400; }
+.editor-native-field--wide { min-width: min(100%, 300px); }
+.editor-native-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; margin: 14px 0; }
+.editor-native-checkbox { display: flex; min-height: 32px; align-items: center; gap: 8px; color: var(--muted-strong); font-size: 0.642857rem; }
+.editor-native-checkbox input { width: 15px; height: 15px; accent-color: var(--accent); }
+.editor-native-description { margin: 5px 0 0; color: var(--muted); font-size: 0.642857rem; }
+.editor-native-history > h2 { margin: 5px 0 12px; color: var(--text-strong); font-size: 0.928571rem; }
+.editor-native-history > p { color: var(--muted); font-size: 0.642857rem; }
+.editor-native-history ol { display: flex; flex-direction: column; gap: 10px; padding-left: 21px; }
+.editor-native-history li { padding: 2px 0 3px 4px; color: var(--muted-strong); }
+.editor-native-history li strong, .editor-native-history li span, .editor-native-history li small { display: block; margin-bottom: 4px; font-size: 0.642857rem; }
+.editor-native-history li strong { color: var(--text-strong); }
+.editor-native-history li small { color: var(--muted); font-size: 0.571429rem; }
+.editor-native-history li p { margin: 0; font-size: 0.642857rem; line-height: 1.5; }
+@media (max-width: 680px) { .editor-native-fields { grid-template-columns: 1fr; } .editor-native-actions .data-native-button { flex: 1 1 100%; } .editor-native-upload .data-native-options { flex-wrap: wrap; } }

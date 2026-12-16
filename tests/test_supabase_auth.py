@@ -227,7 +227,7 @@ class PruebasSupabaseAuth(unittest.TestCase):
         self.assertNotIn("_auth_usuario_id", sesion)
 
     def test_aplicacion_no_muestra_dashboard_sin_cliente_configurado(self):
-        app_path = Path(__file__).resolve().parents[1] / "app.py"
+        app_path = Path(__file__).resolve().parents[1] / "streamlit_app.py"
         app = AppTest.from_file(str(app_path))
         with patch.object(auth_session, "obtener_cliente_supabase", return_value=None):
             app.run(timeout=20)
@@ -237,7 +237,7 @@ class PruebasSupabaseAuth(unittest.TestCase):
         self.assertTrue(any("Autenticación no configurada" in str(element.value) for element in app.error))
 
     def test_login_renderiza_encabezado_y_formulario_con_componentes_nativos(self):
-        app_path = Path(__file__).resolve().parents[1] / "app.py"
+        app_path = Path(__file__).resolve().parents[1] / "streamlit_app.py"
         cliente = SimpleNamespace(auth=SimpleNamespace())
         app = AppTest.from_file(str(app_path))
         with patch.object(auth_session, "obtener_cliente_supabase", return_value=cliente):
@@ -250,7 +250,7 @@ class PruebasSupabaseAuth(unittest.TestCase):
         self.assertTrue(any(element.label == "Contraseña" for element in app.text_input))
 
     def test_login_muestra_los_tres_formularios_sin_perder_campos(self):
-        app_path = Path(__file__).resolve().parents[1] / "app.py"
+        app_path = Path(__file__).resolve().parents[1] / "streamlit_app.py"
         cliente = SimpleNamespace(auth=SimpleNamespace())
         app = AppTest.from_file(str(app_path))
         with patch.object(auth_session, "obtener_cliente_supabase", return_value=cliente):
@@ -269,7 +269,7 @@ class PruebasSupabaseAuth(unittest.TestCase):
             self.assertFalse(app.exception)
 
     def test_enlace_otp_muestra_nueva_contrasena_en_tarjeta_auth(self):
-        app_path = Path(__file__).resolve().parents[1] / "app.py"
+        app_path = Path(__file__).resolve().parents[1] / "streamlit_app.py"
         cliente = SimpleNamespace(auth=SimpleNamespace())
         app = AppTest.from_file(str(app_path))
         app.session_state["_auth_recuperacion_pendiente"] = True

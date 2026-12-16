@@ -184,6 +184,17 @@ def _tendencia_ventas(matriz: pd.DataFrame) -> tuple[pd.Series, pd.Series, pd.Se
             pd.Series(comentarios, index=matriz.index))
 
 
+def ajustar_lote_pedido(datos: pd.DataFrame, cfg: dict, necesidad: pd.Series) -> np.ndarray:
+    """Respeta mínimos y múltiplos de proveedor también en ajustes manuales."""
+    minimo_global = _numero_config(cfg, "min_pedido", 0)
+    multiplo_global = _numero_config(cfg, "multiplo", 1)
+    minimo_pedido = datos["Mínimo proveedor origen"].where(datos["Mínimo proveedor origen"] > 0, minimo_global)
+    multiplo = datos["Múltiplo proveedor origen"].where(datos["Múltiplo proveedor origen"] > 0, multiplo_global).clip(lower=1)
+    cantidad_pedido = np.maximum(necesidad, minimo_pedido)
+    sugerido = np.ceil(cantidad_pedido / multiplo) * multiplo
+    return np.where(necesidad > 0, np.maximum(sugerido, 0), 0)
+
+
 def calcular_sugerido(datos: pd.DataFrame, cfg: dict, stock_fisico: pd.Series,
                       stock_considerado: pd.Series) -> pd.DataFrame:
     """Calcula el objetivo, la cantidad sugerida y su motivo para cada fila de Proyectado."""
@@ -205,13 +216,8 @@ def calcular_sugerido(datos: pd.DataFrame, cfg: dict, stock_fisico: pd.Series,
     posicion_inventario = datos["Disponibilidad proyectada"]
     necesidad = (objetivo - posicion_inventario).clip(lower=0)
     datos["Necesidad antes de múltiplos"] = necesidad
-    minimo_global = _numero_config(cfg, "min_pedido", 0)
-    multiplo_global = _numero_config(cfg, "multiplo", 1)
-    minimo_pedido = datos["Mínimo proveedor origen"].where(datos["Mínimo proveedor origen"] > 0, minimo_global)
-    multiplo = datos["Múltiplo proveedor origen"].where(datos["Múltiplo proveedor origen"] > 0, multiplo_global).clip(lower=1)
-    cantidad_pedido = np.maximum(necesidad, minimo_pedido)
-    sugerido = np.ceil(cantidad_pedido / multiplo) * multiplo
-    datos["Sugerido de compra"] = np.where(necesidad > 0, np.maximum(sugerido, 0), 0)
+    datos["Sugerido de compra"] = ajustar_lote_pedido(datos, cfg, necesidad)
+
 
     if cfg.get("usar_efectividad", True):
         baja_efectividad = datos["Efectividad de ventas (%)"] < _numero_config(cfg, "efectividad_min", 50)

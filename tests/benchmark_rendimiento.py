@@ -157,7 +157,7 @@ def medir_dashboard(pestanas_diferidas: bool = False) -> None:
         "procedencia": "Procedencia", "grupo": "Grupo / Familia", "marca": "Marca",
         "unidades_venta": "Unidades vendidas", "fecha_venta": "Fecha de venta",
     }
-    archivo = Path(__file__).resolve().parents[1] / "app.py"
+    archivo = Path(__file__).resolve().parents[1] / "streamlit_app.py"
 
     for categoria in ("Resumen", "Presentación"):
         app = AppTest.from_file(str(archivo))
