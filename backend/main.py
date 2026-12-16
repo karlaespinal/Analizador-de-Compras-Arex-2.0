@@ -23,8 +23,18 @@ from backend.api.routes.sellers import router as sellers_router
 from backend.config import get_allowed_origins
 from backend.dataset_access import bind_dataset_scope
 from backend.services.data_sessions import purge_expired_sessions
+from backend.services.integration import purge_expired_integration_sessions
+from backend.services.projected_sessions import purge_expired_projected_results
+from backend.services.related_tables import purge_expired_connections
 
 FRONTEND_DIR = Path(__file__).resolve().parents[1] / "frontend" / "native"
+
+
+def _purge_temporary_resources() -> None:
+    purge_expired_sessions()
+    purge_expired_integration_sessions()
+    purge_expired_projected_results()
+    purge_expired_connections()
 
 
 @asynccontextmanager
@@ -32,7 +42,7 @@ async def lifespan(app: FastAPI):
     async def sweep():
         while True:
             await asyncio.sleep(60)
-            await asyncio.to_thread(purge_expired_sessions)
+            await asyncio.to_thread(_purge_temporary_resources)
 
     cleaner = asyncio.create_task(sweep())
     try:

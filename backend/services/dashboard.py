@@ -27,6 +27,14 @@ _analysis_cache: OrderedDict[tuple, dict] = OrderedDict()
 _analysis_cache_lock = RLock()
 
 
+def clear_dashboard_cache(owner_id: str) -> int:
+    with _analysis_cache_lock:
+        targets = [key for key in _analysis_cache if key[0] == owner_id]
+        for key in targets:
+            _analysis_cache.pop(key, None)
+        return len(targets)
+
+
 def crear_resumen_dashboard(
     filename: str,
     content: bytes,
@@ -557,12 +565,15 @@ def filter_dashboard(dataframe, filters):
 def analizar_sesion_dashboard(request: DashboardAnalysisRequest, owner_id: str) -> dict:
     """Analiza una sesión propia de Datos lineal y devuelve solo agregados acotados."""
     with access_data_session(request.dataset_id, owner_id) as session:
-        dataframe = session.dataframe.copy(deep=False)
-        filename = session.filename
-        version = session.edit_version
-        charts = list(session.charts)
-        chart_version = session.chart_version
+        return _analizar_sesion_dashboard(request, owner_id, session)
 
+
+def _analizar_sesion_dashboard(request: DashboardAnalysisRequest, owner_id: str, session) -> dict:
+    dataframe = session.dataframe.copy(deep=False)
+    filename = session.filename
+    version = session.edit_version
+    charts = list(session.charts)
+    chart_version = session.chart_version
     columns = [str(column) for column in dataframe.columns]
     mapping = detectar_mapeo(columns)
     mapping.update(request.mapping)

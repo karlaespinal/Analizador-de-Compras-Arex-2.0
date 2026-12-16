@@ -27,6 +27,7 @@ from backend.services.arex_agent.orchestrator import safe, public_frame
 from backend.services.arex import stream_arex_response_with_tools, transcribe_audio
 from backend.services.arex_agent.proposals import editor_event, projected_event
 from backend.services.arex_tools import apply_projected_proposal, discard_projected_proposal
+from backend.services.data_sessions import DataSessionError, pin_data_session
 from backend.services.projected_sessions import ProjectedResultError, undo_projected_dataframe
 from backend.services.projected_settings import ProjectedSettingsError, verify_projected_company
 
@@ -147,6 +148,20 @@ def stream_chat(
             raise HTTPException(getattr(exc, "status_code", 409), str(exc)) from exc
 
     def events() -> Iterator[str]:
+        if request.dataset_id and request.data_enabled:
+            try:
+                with pin_data_session(
+                    request.dataset_id,
+                    current_user["id"],
+                    company_id=request.company_id,
+                ):
+                    yield from _stream_events()
+            except DataSessionError as exc:
+                yield _event({"error": exc.detail})
+            return
+        yield from _stream_events()
+
+    def _stream_events() -> Iterator[str]:
         label = "AREX"
         try:
             if direct:

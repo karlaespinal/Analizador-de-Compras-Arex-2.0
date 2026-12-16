@@ -3,10 +3,14 @@ from __future__ import annotations
 from io import BytesIO
 
 import pandas as pd
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.main import app
 from backend.security import get_current_user
+from backend.services.data_sessions import create_data_session
+from backend.services import data_sessions as data_session_store
+from backend.services import integration as integration_store
 
 
 def _client_for(owner_id: str) -> TestClient:
@@ -146,5 +150,52 @@ def test_integration_session_rejects_single_file_upload() -> None:
         app.dependency_overrides.pop(get_current_user, None)
 
     assert response.status_code == 422
+
+
+def test_integration_expiry_and_logout_preserve_an_active_operation(monkeypatch) -> None:
+    now = 0
+    monkeypatch.setattr(integration_store, "monotonic", lambda: now)
+    monkeypatch.setattr(integration_store, "SESSION_TTL_SECONDS", 60)
+    owner = "integration-active-owner"
+    created = integration_store.create_integration_session(owner, [
+        ("stock.csv", b"SKU;Stock\nA;2\n"),
+        ("costs.csv", b"Code;Cost\nA;10\n"),
+    ])
+    integration_id = created["integration_id"]
+
+    with integration_store._access(integration_id, owner) as session:
+        now = 61
+        integration_store._remove_expired(now)
+        assert integration_id in integration_store._sessions
+        assert integration_store.delete_owner_integration_sessions(owner) == 1
+        assert session.pending_delete
+        with pytest.raises(integration_store.IntegrationSessionError):
+            integration_store.get_integration_session(integration_id, owner)
+
+    assert integration_id not in integration_store._sessions
+
+
+def test_logout_clears_integration_files_and_its_published_source() -> None:
+    owner = "integration-logout-owner"
+    client = _client_for(owner)
+    created = client.post("/api/v1/integrations/sessions", files=_uploaded_files())
+    assert created.status_code == 201
+    integration_id = created.json()["integration_id"]
+    dataset_id = create_data_session(
+        owner,
+        "published.csv",
+        pd.DataFrame({"SKU": ["A"]}),
+        "company-a",
+    )
+    integration_store._sessions[integration_id].published_dataset_id = dataset_id
+
+    try:
+        response = client.delete("/api/v1/data/sources")
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+    assert response.status_code == 204
+    assert integration_id not in integration_store._sessions
+    assert dataset_id not in data_session_store._sessions
 
 

@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from backend.schemas.sellers import SellersAnalyzeRequest, SellersMappingRequest
-from backend.services.data_sessions import DataSessionError, get_data_session
+from backend.services.data_sessions import DataSessionError, access_data_session
 from backend.services.related_tables import (
     RelatedConnectionError,
     get_table_columns,
@@ -146,7 +146,21 @@ def _safe_warnings(validation: dict) -> list[str]:
 def analyze_sellers(request: SellersAnalyzeRequest, owner_id: str, *, filters=None, zone=None, include_share=False) -> dict:
     """Analiza una fuente propia con las reglas originales, sin devolver filas fuente."""
     if request.source_type == "dataset":
-        session = get_data_session(request.dataset_id or "", owner_id)
+        with access_data_session(request.dataset_id or "", owner_id) as session:
+            return _analyze_sellers(request, owner_id, session, filters=filters, zone=zone, include_share=include_share)
+    return _analyze_sellers(request, owner_id, None, filters=filters, zone=zone, include_share=include_share)
+
+
+def _analyze_sellers(
+    request: SellersAnalyzeRequest,
+    owner_id: str,
+    session,
+    *,
+    filters=None,
+    zone=None,
+    include_share=False,
+) -> dict:
+    if request.source_type == "dataset":
         dataframe = session.dataframe.copy()
         source = session.filename
         more_rows = False

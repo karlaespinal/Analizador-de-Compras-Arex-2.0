@@ -15,7 +15,7 @@ from uuid import uuid4
 import pandas as pd
 
 from backend.schemas.integration import IntegrationOperationRequest
-from backend.services.data_sessions import DataSessionError, create_data_session
+from backend.services.data_sessions import DataSessionError, create_data_session, delete_data_session
 from core.carga import detectar_mapeo
 from core.integracion_datos import (
     EXTENSIONES_INTEGRACION,
@@ -72,6 +72,9 @@ class IntegrationSession:
     published_dataset_id: str | None = None
     company_id: str | None = None
     version: int = 0
+    active_operations: int = 0
+    pending_delete: bool = False
+    delete_published_on_close: bool = False
     lock: RLock = field(default_factory=RLock, repr=False)
 
 
@@ -96,9 +99,19 @@ def _cached_bytes() -> int:
 
 
 def _remove_expired(now: float) -> None:
-    expired = [key for key, session in _sessions.items() if session.expires_at <= now]
+    expired = [
+        key for key, session in _sessions.items()
+        if session.expires_at <= now and session.active_operations == 0
+    ]
     for key in expired:
         _sessions.pop(key, None)
+
+
+def purge_expired_integration_sessions() -> int:
+    with _lock:
+        before = len(_sessions)
+        _remove_expired(monotonic())
+        return before - len(_sessions)
 
 
 @contextmanager
@@ -107,15 +120,29 @@ def _access(integration_id: str, owner_id: str) -> Iterator[IntegrationSession]:
     with _lock:
         _remove_expired(now)
         session = _sessions.get(integration_id)
-        if session is None or session.owner_id != owner_id:
+        if session is None or session.owner_id != owner_id or session.pending_delete:
             raise IntegrationSessionError("La integración temporal no existe o ha vencido.")
+        session.active_operations += 1
         session.expires_at = now + SESSION_TTL_SECONDS
         _sessions.move_to_end(integration_id)
-    with session.lock:
+    published_to_delete = None
+    try:
+        with session.lock:
+            with _lock:
+                if _sessions.get(integration_id) is not session or session.owner_id != owner_id:
+                    raise IntegrationSessionError("La integración temporal no existe o ha vencido.")
+            yield session
+    finally:
         with _lock:
-            if _sessions.get(integration_id) is not session or session.owner_id != owner_id:
-                raise IntegrationSessionError("La integración temporal no existe o ha vencido.")
-        yield session
+            session.active_operations -= 1
+            if session.pending_delete and session.active_operations == 0:
+                _sessions.pop(integration_id, None)
+                if session.delete_published_on_close:
+                    published_to_delete = session.published_dataset_id
+            else:
+                session.expires_at = monotonic() + SESSION_TTL_SECONDS
+        if published_to_delete:
+            delete_data_session(published_to_delete, owner_id, company_id=session.company_id)
 
 
 def _commit_memory(session: IntegrationSession, new_bytes: int) -> None:
@@ -468,9 +495,27 @@ def delete_integration_session(integration_id: str, owner_id: str) -> bool:
         session = _sessions.get(integration_id)
         if session is None or session.owner_id != owner_id:
             return False
-    with session.lock:
-        with _lock:
-            if _sessions.get(integration_id) is not session or session.owner_id != owner_id:
-                return False
+        if session.active_operations:
+            session.pending_delete = True
+        else:
             _sessions.pop(integration_id, None)
-            return True
+    return True
+
+
+def delete_owner_integration_sessions(owner_id: str) -> int:
+    """Limpia sesiones y resultados publicados al cerrar la sesión autenticada."""
+    published_to_delete = []
+    with _lock:
+        targets = [session for session in _sessions.values() if session.owner_id == owner_id]
+        for session in targets:
+            if session.active_operations:
+                session.pending_delete = True
+                session.delete_published_on_close = True
+            else:
+                _sessions.pop(session.integration_id, None)
+                if session.published_dataset_id:
+                    published_to_delete.append((session.published_dataset_id, session.company_id))
+    if published_to_delete:
+        for dataset_id, company_id in published_to_delete:
+            delete_data_session(dataset_id, owner_id, company_id=company_id)
+    return len(targets)

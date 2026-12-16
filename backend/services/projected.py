@@ -167,6 +167,13 @@ def _sql_source(request: ProjectedCalculateRequest, owner_id: str) -> tuple[pd.D
 
 
 def calculate_projected(request: ProjectedCalculateRequest, owner_id: str) -> dict:
+    if request.source_type == "dataset":
+        with access_data_session(request.dataset_id or "", owner_id):
+            return _calculate_projected(request, owner_id)
+    return _calculate_projected(request, owner_id)
+
+
+def _calculate_projected(request: ProjectedCalculateRequest, owner_id: str) -> dict:
     """Calcula sugeridos con ``core.proyectado`` sin cambiar sus fórmulas heredadas."""
     validation = validate_projected_source(request, owner_id)
     if not validation["valid"]:
@@ -258,18 +265,19 @@ def publish_projected_result(result_id: str, owner_id: str, replace_dataset_id: 
         result.published_dataset_id = dataset_id
     elif result.published_dataset_id:
         try:
-            published = get_data_session(result.published_dataset_id, owner_id)
-            if published.projected_id != result_id or published.company_id != result.company_id:
-                raise DataSessionError("La publicación cambió.")
-            version = published.edit_version
-            dataframe = published.dataframe
-            dataset_id = published.dataset_id
+            with access_data_session(result.published_dataset_id, owner_id) as published:
+                if published.projected_id != result_id or published.company_id != result.company_id:
+                    raise ProjectedResultError("La publicación cambió.", 409)
+                version = published.edit_version
+                dataframe = published.dataframe
+                dataset_id = published.dataset_id
         except DataSessionError:
             result.published_dataset_id = None
     if not result.published_dataset_id:
         dataset_id = create_data_session(owner_id, filename, result.dataframe, result.company_id)
         result.published_dataset_id = dataset_id
-        get_data_session(dataset_id, owner_id).projected_id = result_id
+        with access_data_session(dataset_id, owner_id) as published:
+            published.projected_id = result_id
         dataframe = result.dataframe
         version = 0
     return {

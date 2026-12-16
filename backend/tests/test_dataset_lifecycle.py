@@ -4,11 +4,14 @@ from io import BytesIO
 
 import pandas as pd
 import pytest
+from sqlalchemy import create_engine
 from fastapi.testclient import TestClient
 
 from backend import dataset_access
 from backend.main import app
 from backend.security import get_current_user
+from backend.services import dashboard as dashboard_store
+from backend.services import related_tables as connection_store
 from backend.services import data_sessions as store
 from backend.services.projected_settings import ProjectedSettingsError
 
@@ -51,17 +54,18 @@ def test_count_and_memory_limits_credit_previous_only(monkeypatch):
     monkeypatch.setattr(store, "MAX_ACTIVE_DATASETS", 2)
     monkeypatch.setattr(store, "MAX_CACHE_MEMORY_BYTES", 2 * size)
     old = store.create_data_session("me", "old.csv", data)
-    store.create_data_session("other", "two.csv", data.copy())
-    with pytest.raises(store.DataSessionError, match="Tu cuenta"):
-        store.create_data_session("me", "extra.csv", data)
-    with pytest.raises(store.DataSessionError, match="límite compartido"):
-        store.create_data_session("third", "three.csv", data)
+    other = store.create_data_session("other", "two.csv", data.copy())
+    extra = store.create_data_session("me", "extra.csv", data)
+    assert old not in store._sessions
+    third = store.create_data_session("third", "three.csv", data)
+    assert other not in store._sessions
     with pytest.raises(store.DataSessionError, match="No hay espacio"):
-        store.create_data_session("me", "large.csv", frame(4), replace_dataset_id=old)
-    assert store.get_data_session(old, "me").filename == "old.csv"
-    new = store.create_data_session("me", "new.csv", data, replace_dataset_id=old)
-    assert new != old and old not in store._sessions
+        store.create_data_session("me", "large.csv", frame(100), replace_dataset_id=extra)
+    assert store.get_data_session(extra, "me").filename == "extra.csv"
+    new = store.create_data_session("me", "new.csv", data, replace_dataset_id=extra)
+    assert new != extra and extra not in store._sessions
     assert len(store._sessions) == 2
+    assert third in store._sessions
 
 
 def test_parallel_replacements_commit_once():
@@ -78,6 +82,119 @@ def test_parallel_replacements_commit_once():
         ids = list(pool.map(replace, range(4)))
     assert ids.count(None) == 3
     assert list(store._sessions) == [key for key in ids if key]
+
+
+def test_capacity_pressure_evicts_least_recently_used_idle_source(monkeypatch):
+    monkeypatch.setattr(store, "MAX_USER_DATASETS", 2)
+    monkeypatch.setattr(store, "MAX_ACTIVE_DATASETS", 3)
+    oldest = store.create_data_session("me", "oldest.csv", frame())
+    recently_used = store.create_data_session("me", "recent.csv", frame())
+    store.get_data_session(oldest, "me")
+
+    newest = store.create_data_session("me", "newest.csv", frame())
+
+    assert oldest in store._sessions
+    assert recently_used not in store._sessions
+    assert newest in store._sessions
+
+
+def test_consecutive_20k_source_loads_are_bounded_across_multiple_users(monkeypatch):
+    monkeypatch.setattr(store, "MAX_USER_DATASETS", 4)
+    monkeypatch.setattr(store, "MAX_ACTIVE_DATASETS", 24)
+    dataframe = pd.DataFrame({f"Column {index}": ["A"] * 20_000 for index in range(32)})
+
+    loaded = [
+        store.create_data_session("load-user", f"load-{index}.xlsx", dataframe.copy(deep=True))
+        for index in range(6)
+    ]
+    other_user = [
+        store.create_data_session("other-user", f"other-{index}.xlsx", dataframe.copy(deep=True))
+        for index in range(2)
+    ]
+
+    assert all(dataset_id not in store._sessions for dataset_id in loaded[:2])
+    assert all(dataset_id in store._sessions for dataset_id in loaded[2:] + other_user)
+    usage = store.data_session_usage("load-user")
+    assert usage["user_source_count"] == 4
+    assert usage["user_memory_bytes"] > 0
+
+
+def test_company_memory_limit_is_shared_across_users_and_scoped_in_metrics(monkeypatch):
+    size = int(frame().memory_usage(index=True, deep=True).sum())
+    monkeypatch.setattr(store, "MAX_COMPANY_MEMORY_BYTES", size)
+    monkeypatch.setattr(store, "MAX_USER_MEMORY_BYTES", 10 * size)
+    monkeypatch.setattr(store, "MAX_CACHE_MEMORY_BYTES", 10 * size)
+    first = store.create_data_session("first", "team-a.csv", frame(), "team-a")
+    other_company = store.create_data_session("second", "team-b.csv", frame(), "team-b")
+
+    replacement = store.create_data_session("second", "team-a-new.csv", frame(), "team-a")
+
+    assert first not in store._sessions
+    assert other_company in store._sessions
+    assert replacement in store._sessions
+    with store.dataset_scope(lambda _owner: "team-a"):
+        usage = store.data_session_usage("second")
+    assert usage["source_count"] == 1
+    assert usage["user_source_count"] == 2
+    assert usage["company_memory_bytes"] == size
+
+
+def test_active_source_cannot_be_evicted_and_delete_waits_for_last_operation(monkeypatch):
+    from threading import Event
+
+    monkeypatch.setattr(store, "MAX_ACTIVE_DATASETS", 1)
+    monkeypatch.setattr(store, "MAX_USER_DATASETS", 1)
+    dataset_id = store.create_data_session("me", "active.csv", frame())
+    entered = Event()
+    release = Event()
+
+    def operation():
+        with store.access_data_session(dataset_id, "me"):
+            entered.set()
+            assert release.wait(5)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        active = pool.submit(operation)
+        assert entered.wait(5)
+        assert store.delete_data_session(dataset_id, "me")
+        assert dataset_id in store._sessions
+        assert store.list_data_sessions("me") == []
+        with pytest.raises(store.DataSessionError, match="operaciones activas"):
+            store.create_data_session("other", "next.csv", frame())
+        release.set()
+        active.result(timeout=5)
+
+    assert dataset_id not in store._sessions
+    replacement = store.create_data_session("other", "next.csv", frame())
+    assert replacement in store._sessions
+
+
+def test_stream_pin_blocks_updates_and_defers_deletion():
+    dataset_id = store.create_data_session("me", "stream.csv", frame())
+    session = store._sessions[dataset_id]
+
+    with store.pin_data_session(dataset_id, "me"):
+        with pytest.raises(store.DataSessionError, match="se está exportando"):
+            store.update_data_session_frames(session, frame(2), None, None)
+        assert store.delete_data_session(dataset_id, "me")
+        assert dataset_id in store._sessions
+
+    assert dataset_id not in store._sessions
+
+
+def test_expiration_sweep_skips_a_source_in_active_use(monkeypatch):
+    now = 0
+    monkeypatch.setattr(store, "monotonic", lambda: now)
+    monkeypatch.setattr(store, "IDLE_SECONDS", 60)
+    dataset_id = store.create_data_session("me", "active.csv", frame())
+
+    with store.access_data_session(dataset_id, "me"):
+        now = 120
+        assert store.purge_expired_sessions() == 0
+        assert dataset_id in store._sessions
+
+    assert store.purge_expired_sessions() == 0
+    assert dataset_id in store._sessions
 
 
 def test_excel_replacement_and_isolation(monkeypatch):
@@ -130,3 +247,38 @@ def test_excel_replacement_and_isolation(monkeypatch):
         assert [s["dataset_id"] for s in sources] == [new]
         assert client.delete(f"/api/v1/data/{new}", headers=headers).status_code == 204
         assert not store._sessions
+
+
+def test_logout_endpoint_releases_only_the_authenticated_users_sources(monkeypatch):
+    user = {"id": "logout-user"}
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
+    own = [
+        store.create_data_session("logout-user", "personal.csv", frame()),
+        store.create_data_session("logout-user", "company.csv", frame(), "company-a"),
+    ]
+    other = store.create_data_session("other-user", "other.csv", frame())
+    connection_id = connection_store.register_test_engine("logout-user", create_engine("sqlite://"))
+    dashboard_key = ("logout-user", "dataset", 0)
+    dashboard_store._analysis_cache[dashboard_key] = {"status": "ok"}
+
+    with TestClient(app) as client:
+        response = client.delete("/api/v1/data/sources")
+
+    assert response.status_code == 204
+    assert all(dataset_id not in store._sessions for dataset_id in own)
+    assert other in store._sessions
+    assert connection_id not in connection_store._connections
+    assert dashboard_key not in dashboard_store._analysis_cache
+
+
+def test_logout_defers_sql_engine_disposal_until_active_query_finishes():
+    connection_id = connection_store.register_test_engine("sql-user", create_engine("sqlite://"))
+
+    with connection_store.access_connection(connection_id, "sql-user") as connection:
+        assert connection_store.delete_owner_connections("sql-user") == 1
+        assert connection.pending_delete
+        with pytest.raises(connection_store.RelatedConnectionError):
+            with connection_store.access_connection(connection_id, "sql-user"):
+                pass
+
+    assert connection_id not in connection_store._connections

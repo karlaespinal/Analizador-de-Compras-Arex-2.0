@@ -59,6 +59,7 @@ class RelatedConnection:
     reflected_tables: dict = field(default_factory=dict)
     catalog_cache: dict = field(default_factory=dict)
     active_requests: int = 0
+    pending_delete: bool = False
     company_id: str | None = None
     lock: RLock = field(default_factory=RLock)
 
@@ -76,9 +77,16 @@ def _dispose(connection: RelatedConnection) -> None:
 
 def _remove_expired(now: float) -> None:
     for connection_id, connection in list(_connections.items()):
-        if connection.expires_at <= now and connection.active_requests == 0:
+        if (connection.expires_at <= now or connection.pending_delete) and connection.active_requests == 0:
             _connections.pop(connection_id, None)
             _dispose(connection)
+
+
+def purge_expired_connections() -> int:
+    with _lock:
+        before = len(_connections)
+        _remove_expired(monotonic())
+        return before - len(_connections)
 
 
 def _register_engine(owner_id: str, motor: str, engine: Engine, label: str, company_id=None) -> dict[str, str]:
@@ -151,7 +159,7 @@ def access_connection(connection_id: str, owner_id: str) -> Iterator[RelatedConn
     with _lock:
         _remove_expired(now)
         connection = _connections.get(connection_id)
-        if connection is None or connection.owner_id != owner_id:
+        if connection is None or connection.owner_id != owner_id or connection.pending_delete:
             raise RelatedConnectionError("La conexión no existe, venció o no pertenece a esta cuenta.")
         connection.active_requests += 1
         connection.expires_at = now + CONNECTION_TTL_SECONDS
@@ -159,8 +167,17 @@ def access_connection(connection_id: str, owner_id: str) -> Iterator[RelatedConn
     try:
         yield connection
     finally:
+        dispose = False
         with _lock:
             connection.active_requests = max(connection.active_requests - 1, 0)
+            if connection.pending_delete and connection.active_requests == 0:
+                if _connections.get(connection_id) is connection:
+                    _connections.pop(connection_id, None)
+                    dispose = True
+            else:
+                connection.expires_at = monotonic() + CONNECTION_TTL_SECONDS
+        if dispose:
+            _dispose(connection)
 
 
 def list_connections(owner_id: str) -> list[dict[str, str]]:
@@ -169,7 +186,7 @@ def list_connections(owner_id: str) -> list[dict[str, str]]:
         return [
             {"connection_id": item.connection_id, "motor": item.motor, "label": item.label}
             for item in _connections.values()
-            if item.owner_id == owner_id
+            if item.owner_id == owner_id and not item.pending_delete
         ]
 
 
@@ -183,6 +200,22 @@ def delete_connection(connection_id: str, owner_id: str) -> None:
             raise RelatedConnectionError("La conexión está procesando una consulta; vuelve a intentarlo en unos segundos.", 409)
         _connections.pop(connection_id, None)
     _dispose(connection)
+
+
+def delete_owner_connections(owner_id: str) -> int:
+    """Dispose de los motores SQL propios al cerrar sesión, tras terminar consultas activas."""
+    dispose = []
+    with _lock:
+        targets = [item for item in _connections.values() if item.owner_id == owner_id]
+        for connection in targets:
+            if connection.active_requests:
+                connection.pending_delete = True
+            else:
+                _connections.pop(connection.connection_id, None)
+                dispose.append(connection)
+    for connection in dispose:
+        _dispose(connection)
+    return len(targets)
 
 
 def relation_id(relation: dict) -> str:

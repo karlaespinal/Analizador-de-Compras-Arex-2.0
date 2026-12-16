@@ -221,6 +221,26 @@ export async function updatePassword(password) {
 export async function signOut() {
   if (recoveryAuth) return finishRecovery()
   const supabase = await requireClient()
+  try {
+    const { data } = await supabase.auth.getSession()
+    const token = data.session?.access_token
+    if (token) {
+      const controller = new AbortController()
+      const timeout = window.setTimeout(() => controller.abort(), 1500)
+      try {
+        await fetch(`${config.apiBaseUrl}/api/v1/data/sources`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+          credentials: 'omit',
+          signal: controller.signal,
+        })
+      } finally {
+        window.clearTimeout(timeout)
+      }
+    }
+  } catch {
+    // La expiración TTL del backend es el respaldo si la limpieza no está disponible.
+  }
   const { error } = await supabase.auth.signOut()
   if (error) throw error
 }

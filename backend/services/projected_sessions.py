@@ -142,6 +142,21 @@ def _remove_expired(now: float) -> None:
             _results.pop(result_id, None)
 
 
+def purge_expired_projected_results() -> int:
+    with _lock:
+        before = len(_results)
+        _remove_expired(monotonic())
+        return before - len(_results)
+
+
+def delete_owner_projected_results(owner_id: str) -> int:
+    with _lock:
+        targets = [key for key, result in _results.items() if result.owner_id == owner_id]
+        for result_id in targets:
+            _results.pop(result_id, None)
+        return len(targets)
+
+
 def _cached_memory_bytes() -> int:
     return sum(result.memory_bytes for result in _results.values())
 

@@ -7,7 +7,7 @@ import json
 import pandas as pd
 
 from backend.schemas.live import LiveAnalysisRequest
-from backend.services.data_sessions import DataSessionError, get_data_session
+from backend.services.data_sessions import DataSessionError, access_data_session, get_data_session
 from backend.services.related_tables import (
     RelatedConnectionError,
     query_table_for_analysis,
@@ -78,6 +78,13 @@ def _sql_source(
 
 def analyze_live(request: LiveAnalysisRequest, owner_id: str) -> dict:
     """Ejecuta los cálculos heredados sobre una carga propia o una lectura SQL acotada."""
+    if request.source_type == "dataset":
+        with access_data_session(request.dataset_id or "", owner_id):
+            return _analyze_live(request, owner_id)
+    return _analyze_live(request, owner_id)
+
+
+def _analyze_live(request: LiveAnalysisRequest, owner_id: str) -> dict:
     if request.source_type == "dataset":
         dataframe, source, source_rows, more_rows = _dataset_source(request, owner_id)
         fields = _resolve_fields(dataframe, request)

@@ -2,10 +2,12 @@
 
 import json
 import re
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import Header
 from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
 
 from backend.schemas.data_editor import DataEditorRequest, DataEditorResponse, DataEditorVersionRequest
 from backend.schemas.data_lineal import DataExportRequest, DataQueryRequest, DataQueryResponse
@@ -19,13 +21,19 @@ from backend.services.data_editor import (
     undo_editor_operation,
 )
 from backend.services.data_preview import DataPreviewError, crear_vista_previa
+from backend.services.dashboard import clear_dashboard_cache
+from backend.services.integration import delete_owner_integration_sessions
+from backend.services.projected_sessions import delete_owner_projected_results
+from backend.services.related_tables import delete_owner_connections
 from backend.services.data_sessions import (
     DataSessionError,
     access_data_session,
+    data_session_usage,
     delete_data_session,
-    get_data_session,
+    delete_owner_data_sessions,
     matching_row_positions,
     list_data_sessions,
+    pin_data_session,
     IDLE_SECONDS,
 )
 from core.carga import detectar_mapeo
@@ -75,7 +83,22 @@ def upload_data_preview(
 
 @router.get("/sources")
 def active_sources(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
-    return {"sources": list_data_sessions(current_user["id"]), "idle_minutes": IDLE_SECONDS // 60}
+    return {
+        "sources": list_data_sessions(current_user["id"]),
+        "idle_minutes": IDLE_SECONDS // 60,
+        "metrics": data_session_usage(current_user["id"]),
+    }
+
+
+@router.delete("/sources", status_code=204)
+def clear_user_sources(current_user: dict[str, str] = Depends(get_current_user)) -> Response:
+    """Libera todas las fuentes temporales del usuario al cerrar sesión."""
+    delete_owner_integration_sessions(current_user["id"])
+    delete_owner_projected_results(current_user["id"])
+    delete_owner_connections(current_user["id"])
+    delete_owner_data_sessions(current_user["id"])
+    clear_dashboard_cache(current_user["id"])
+    return Response(status_code=204)
 
 
 @router.post("/query", response_model=DataQueryResponse)
@@ -85,17 +108,16 @@ def query_data(
 ) -> DataQueryResponse:
     """Busca y pagina registros en el backend sin transferir la fuente completa."""
     try:
-        session = get_data_session(request.dataset_id, current_user["id"])
+        with access_data_session(request.dataset_id, current_user["id"]) as session:
+            positions = matching_row_positions(session.dataframe, request.search)
+            total_rows = len(session.dataframe) if positions is None else len(positions)
+            total_pages = (total_rows + request.page_size - 1) // request.page_size
+            start = (request.page - 1) * request.page_size
+            page_positions = slice(start, start + request.page_size) if positions is None else positions[start : start + request.page_size]
+            page = session.dataframe.iloc[page_positions]
+            records = json.loads(page.to_json(orient="records", date_format="iso", force_ascii=False))
     except DataSessionError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-
-    positions = matching_row_positions(session.dataframe, request.search)
-    total_rows = len(session.dataframe) if positions is None else len(positions)
-    total_pages = (total_rows + request.page_size - 1) // request.page_size
-    start = (request.page - 1) * request.page_size
-    page_positions = slice(start, start + request.page_size) if positions is None else positions[start : start + request.page_size]
-    page = session.dataframe.iloc[page_positions]
-    records = json.loads(page.to_json(orient="records", date_format="iso", force_ascii=False))
 
     return DataQueryResponse(
         records=records,
@@ -136,34 +158,55 @@ def read_data_metadata(
 @router.post("/export")
 def export_data(
     request: DataExportRequest,
+    company_id: str | None = Header(default=None, alias="X-AREX-Company"),
     current_user: dict[str, str] = Depends(get_current_user),
 ) -> StreamingResponse:
     """Exporta a CSV todas las filas coincidentes, en fragmentos y no solo la página visible."""
+    pin = pin_data_session(request.dataset_id, current_user["id"], company_id=company_id)
     try:
-        session = get_data_session(request.dataset_id, current_user["id"])
+        session = pin.__enter__()
     except DataSessionError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
-    positions = matching_row_positions(session.dataframe, request.search)
-    total_rows = len(session.dataframe) if positions is None else len(positions)
+    released = False
+    release_lock = Lock()
 
-    def csv_chunks():
-        if total_rows == 0:
-            yield "\ufeff" + session.dataframe.iloc[:0].to_csv(index=False, lineterminator="\n")
-            return
-        for start in range(0, total_rows, 5_000):
-            chunk_positions = slice(start, start + 5_000) if positions is None else positions[start : start + 5_000]
-            chunk = session.dataframe.iloc[chunk_positions]
-            content = chunk.to_csv(index=False, header=start == 0, lineterminator="\n")
-            yield ("\ufeff" if start == 0 else "") + content
+    def release_pin():
+        nonlocal released
+        with release_lock:
+            if released:
+                return
+            released = True
+        pin.__exit__(None, None, None)
 
-    stem = session.filename.rsplit(".", 1)[0]
-    safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._-") or "arex"
-    return StreamingResponse(
-        csv_chunks(),
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{safe_stem}_export.csv"'},
-    )
+    try:
+        positions = matching_row_positions(session.dataframe, request.search)
+        total_rows = len(session.dataframe) if positions is None else len(positions)
+
+        def csv_chunks():
+            try:
+                if total_rows == 0:
+                    yield "\ufeff" + session.dataframe.iloc[:0].to_csv(index=False, lineterminator="\n")
+                    return
+                for start in range(0, total_rows, 5_000):
+                    chunk_positions = slice(start, start + 5_000) if positions is None else positions[start : start + 5_000]
+                    chunk = session.dataframe.iloc[chunk_positions]
+                    content = chunk.to_csv(index=False, header=start == 0, lineterminator="\n")
+                    yield ("\ufeff" if start == 0 else "") + content
+            finally:
+                release_pin()
+
+        stem = session.filename.rsplit(".", 1)[0]
+        safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._-") or "arex"
+        return StreamingResponse(
+            csv_chunks(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{safe_stem}_export.csv"'},
+            background=BackgroundTask(release_pin),
+        )
+    except Exception:
+        release_pin()
+        raise
 
 
 @router.delete("/{dataset_id}", status_code=204)

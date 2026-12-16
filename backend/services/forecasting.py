@@ -50,7 +50,12 @@ def _clean_values(dataframe: pd.DataFrame, column: str) -> pd.Series:
 
 
 def buscar_opciones_pronostico(request: ForecastSearchRequest, owner_id: str) -> dict:
-    dataframe, _, _ = _read_source(request.dataset_id, owner_id)
+    with access_data_session(request.dataset_id, owner_id) as session:
+        return _buscar_opciones_pronostico(request, session)
+
+
+def _buscar_opciones_pronostico(request: ForecastSearchRequest, session) -> dict:
+    dataframe = session.dataframe
     mapping = _mapping_for(dataframe, request.mapping)
     term = request.query.strip().casefold()
     if request.level == "codigo":
@@ -216,7 +221,12 @@ def _make_interpretation(
 
 
 def analizar_pronostico(request: ForecastAnalysisRequest, owner_id: str) -> dict:
-    dataframe, filename, version = _read_source(request.dataset_id, owner_id)
+    with access_data_session(request.dataset_id, owner_id) as session:
+        return _analizar_pronostico(request, owner_id, session)
+
+
+def _analizar_pronostico(request: ForecastAnalysisRequest, owner_id: str, session) -> dict:
+    dataframe, filename, version = session.dataframe, session.filename, session.edit_version
     mapping = _mapping_for(dataframe, request.mapping)
     cache_key = (
         owner_id, request.dataset_id, version, tuple(sorted(mapping.items())), request.level,

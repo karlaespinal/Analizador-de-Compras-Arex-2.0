@@ -10,7 +10,7 @@ import altair as alt
 import pandas as pd
 
 from backend.schemas.reports import ExecutiveReportRequest
-from backend.services.data_sessions import DataSessionError, get_data_session
+from backend.services.data_sessions import DataSessionError, access_data_session
 from core import reporte_ejecutivo, reporte_pdf
 
 
@@ -54,8 +54,8 @@ def _executive_distribution(dataframe: pd.DataFrame) -> dict | None:
 
 def generate_executive_report(request: ExecutiveReportRequest, owner_id: str) -> tuple[bytes, str]:
     """Genera un PDF descriptivo de la carga temporal autenticada, sin depender de Streamlit."""
-    session = get_data_session(request.dataset_id, owner_id)
-    return render_report(request, session.dataframe.copy(deep=False), session.filename)
+    with access_data_session(request.dataset_id, owner_id) as session:
+        return render_report(request, session.dataframe.copy(deep=False), session.filename)
 
 
 def render_report(request, dataframe, filename, *, category="Fuente analizada", description="", charts=None):

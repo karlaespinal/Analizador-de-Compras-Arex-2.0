@@ -28,7 +28,11 @@ def public_config(url, key):
 if __name__ == "__main__":
     script = public_config(os.getenv("SUPABASE_URL", "").rstrip("/"),
                            os.getenv("SUPABASE_ANON_KEY", ""))
-    logging.disable(logging.CRITICAL)
+    metrics_logger = logging.getLogger("backend.services.data_sessions")
+    metrics_logger.setLevel(logging.INFO)
+    if not metrics_logger.handlers:
+        metrics_logger.addHandler(logging.StreamHandler())
+    metrics_logger.propagate = False
     from backend.main import app
 
     def config_js():

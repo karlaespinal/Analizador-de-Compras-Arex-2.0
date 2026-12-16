@@ -145,12 +145,16 @@ def test_temporary_dataset_count_is_limited_per_user() -> None:
         create_data_session("capacity-user", f"{index}.csv", pd.DataFrame({"SKU": [str(index)]}))
         for index in range(MAX_USER_DATASETS)
     ]
+    overflow_id = None
     try:
-        with pytest.raises(DataSessionError) as error:
-            create_data_session("capacity-user", "overflow.csv", pd.DataFrame({"SKU": ["overflow"]}))
-        assert error.value.status_code == 503
+        overflow_id = create_data_session(
+            "capacity-user", "overflow.csv", pd.DataFrame({"SKU": ["overflow"]}),
+        )
+        with pytest.raises(DataSessionError):
+            get_data_session(dataset_ids[0], "capacity-user")
+        assert get_data_session(overflow_id, "capacity-user").filename == "overflow.csv"
     finally:
-        for dataset_id in dataset_ids:
+        for dataset_id in dataset_ids + ([overflow_id] if overflow_id else []):
             delete_data_session(dataset_id, "capacity-user")
 
 
