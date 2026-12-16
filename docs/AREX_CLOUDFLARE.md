@@ -1,0 +1,123 @@
+# AREX Analytics · informe de infraestructura y operación
+
+16 de diciembre de 2026 · base Git d738a7e · Solo validación local. No se publicó código, no se conectaron dominios ni se contrataron servicios. **No autorizar datos empresariales reales hasta verificar aislamiento, recuperación y carga.**
+
+## Auditoría y decisiones
+
+- La raíz Git es `analizador_compra`. El repositorio contiene la aplicación histórica Streamlit (`streamlit_app.py`, `ui`, `auth`, `static`, `assets`), un cliente alternativo en `frontend/src`, el cliente activo `frontend/native`, API y servicios en `backend`, lógica Python en `core`, `config` y `database`, funciones y migraciones en `supabase`, pruebas, ejemplos, documentos y directorios locales. Se excluyen copias anidadas, ejemplos y artefactos privados.
+- `app.py` reexporta `backend.main:app`. FastAPI sirve los módulos y monta el cliente nativo al final. El health es de proceso, no de dependencias externas. No encontré rutas absolutas de Windows necesarias en la aplicación servida. Se conservó el desarrollo en 8010.
+- Python local 3.14.10. Producción usa Python oficial 3.12.16 slim Bookworm AMD64 con ruedas binarias. `backend/requirements.txt` cubre FastAPI, Uvicorn, multipart, dotenv, HTTPX, Google GenAI, Supabase, SQLAlchemy, pandas, Altair, Excel, PDF, Vega y controladores SQL. `infra/requirements.txt` añade NumPy, statsmodels del entorno histórico, sqlglot y psutil. El forecasting activo usa NumPy y pandas. `infra/constraints.txt` fija 86 paquetes del build Linux probado. Actualizarlo junto con las pruebas al cambiar las dependencias. Se excluyen Streamlit, el editor y el cliente React. No se requiere Node dentro de la imagen.
+- Supabase Auth valida el token mediante `auth.get_user`. Hay ocho declaraciones de políticas en las migraciones revisadas y funciones de membresía. El estado del proyecto remoto y su RLS efectivo quedan sin verificar. Algunas operaciones verifican membresía si se proporciona empresa. `backend/services/data_sessions.py:access_data_session` busca por ID y propietario. Los controles de propietario no prueban separación entre empresas de un mismo usuario ni revocación inmediata. No se cambiaron reglas funcionales.
+- El navegador conserva sesión de Supabase, preferencias y referencias de empresa, dataset y análisis en almacenamiento local o de pestaña. En el servidor se pierden al reiniciar los DataFrames, historial de edición, proyecciones, integraciones, motores SQL, preferencias y claves temporales de IA, propuestas, auditoría en memoria y contadores. El almacenamiento SQLite del Durable Object no persiste estos objetos Python. XLSX usa temporales, CSV y el chat usan streaming.
+- Datos lineales admite 64 MiB por dataset y caché de 256 MiB. Proyectado admite hasta 384 MiB de resultados y las integraciones 512 MiB, ambos con caducidad de 15 minutos. Los tres módulos tienen límites de 8 entradas y 2 por usuario. Las copias, uniones, Excel comprimido, forecasting y PDF elevan el pico sobre esos valores. Rutas síncronas usan hilos y la transcripción delega trabajo bloqueante. El chat limita 10 solicitudes por minuto y usuario en memoria. El límite de Uvicorn cuenta conexiones y tareas, incluidas conexiones SSE, y puede devolver 503.
+- SQLAlchemy admite PostgreSQL, MySQL, Oracle y SQL Server. Tablas relacionadas exige lista permitida, pool de 1 más 1 adicional y espera de 10 s por motor. Los cuatro módulos Python importaron en Linux. Se instaló libodbc2. **SQL Server requiere Microsoft ODBC Driver 18**, ausente en la imagen. Su instalación implica revisar y aceptar licencia. No se probó conexión real con estos motores ni se abrió acceso a redes privadas.
+- El análisis de patrones del árbol versionado y de los 153 archivos en /app no encontró claves privadas reconocibles. El config.js local versionado ya contiene URL y clave publicable, más una redirección a 8010. Se excluyó de Docker. No se certifican el historial Git, secretos arbitrarios ni el panel remoto. No copiar claves privadas a variables públicas.
+
+## Archivos y comportamiento
+
+| Archivo | Responsabilidad |
+|---|---|
+| Dockerfile, .dockerignore | Lista de inclusión de código y recursos, sin .env, config.js de raíz nativa, Git, IDE, datos, pruebas ni secretos. Usuario 10001, puerto 8080, un proceso sin reload, comprobación HTTP cada 30 s. |
+| infra/start.py | Arranca Uvicorn con backend.main:app. Publica /config.js en memoria antes del montaje estático. Solo acepta URL HTTPS y clave publicable o JWT anon. Usa la redirección al origen que ya admite auth.js. Sin logs de acceso ni logging Python en el proceso. |
+| infra/requirements.txt, infra/constraints.txt | Dependencias y versiones de Linux. |
+| wrangler.jsonc, infra/worker.js | Worker, Durable Object, imagen, inicio bajo demanda, espera de salud hasta 60 s, apagado tras 30 minutos de inactividad y un único ID autorizado. |
+| infra/proxy.js | Lista de variables permitidas, transferencia directa del cuerpo HTTP sin consumir SSE, protección del puerto interno, respuestas privadas sin caché y registro solo de estado y milisegundos hasta cabeceras. No reintenta solicitudes de negocio. |
+| package.json, package-lock.json, .gitignore | Wrangler 4.174.0 aislado del frontend, scripts y exclusión de archivos locales. |
+| infra/local.js, infra/local.jsonc | Adaptador exclusivo de Windows para Docker iniciado en 127.0.0.1. No desplegar este archivo de configuración. |
+| infra/proxy.test.mjs, infra/smoke.mjs | Pruebas del proxy y comprobaciones HTTP en loopback. |
+
+La [política de programación de Cloudflare](https://developers.cloudflare.com/containers/configuration/scheduling-policy/) marca la opción predeterminada como obsoleta. Se eligió `durable_object` en beta. No admite `max_instances`. El Worker siempre usa `arex-singleton`, el objeto rechaza otros IDs antes de iniciar y solicita `standard-2` en el arranque. La cota es de aplicación y no una cuota global de la cuenta. Cambiar una cuota no distribuye tráfico. La [API del contenedor](https://developers.cloudflare.com/containers/api/durable-object-container/) requiere gestionar el arranque. Para actualizar imagen o secretos, drenar la instancia y confirmar su parada antes de validar la nueva versión. El proceso activo conserva su entorno.
+
+## PowerShell local
+
+Docker Desktop ya está instalado. En otro Windows compatible seguir la [instalación oficial](https://docs.docker.com/desktop/setup/install/windows-install/), habilitar virtualización y WSL 2, reiniciar si se solicita y elegir contenedores Linux. Revisar condiciones de licencia antes de aceptar. Comandos opcionales en una consola con permisos para instalar:
+
+```powershell
+wsl.exe --install
+wsl.exe --update
+winget.exe install --exact --id Docker.DockerDesktop
+winget.exe install --exact --id OpenJS.NodeJS.LTS
+```
+
+Desde la raíz del repositorio, con Docker Desktop abierto y Node 24 disponible:
+
+```powershell
+Set-Location -LiteralPath 'C:\Users\almac\PycharmProjects\WelcomeScreen\Analizador_Compra_Arex_Relaciones_Multiples_PostgreSQL_corregido\analizador_compra'
+docker desktop start
+docker version
+node --version
+npm.cmd ci
+$env:WRANGLER_SEND_METRICS='false'
+docker build --platform linux/amd64 -t arex:local .
+npm.cmd run validate
+```
+
+Para desarrollo existente, si se desea, ejecutar por separado `py -m uvicorn app:app --host 127.0.0.1 --port 8010`. Para Docker, preparar un archivo local ignorado con solo las variables necesarias. Estos comandos extraen las dos líneas públicas del .env de este equipo sin imprimirlas y preservan cualquier archivo ya preparado. Usar valores sin comillas en el formato de Docker.
+
+```powershell
+if (!(Test-Path .env.docker)) {
+    Get-Content .env | Where-Object { $_ -match '^SUPABASE_(URL|ANON_KEY)=' } | Set-Content -Encoding ascii .env.docker
+}
+docker run -d --name arex-local --cpus 1 --memory 6g --env-file .env.docker -p 127.0.0.1:18080:8080 arex:local
+node infra/smoke.mjs http://127.0.0.1:18080
+docker stats --no-stream arex-local
+docker restart arex-local
+node infra/smoke.mjs http://127.0.0.1:18080
+npm.cmd run dev:windows
+```
+
+En otra consola de la misma carpeta ejecutar `node infra/smoke.mjs` y abrir http://127.0.0.1:8787/. El adaptador usa un Durable Object local y sustituye el runtime de Containers por Docker en 18080. El estado del emulador se guarda en %TEMP% para evitar errores de rutas largas. Detener Wrangler con Ctrl+C. Para detener y quitar únicamente la instancia de prueba usar `docker stop arex-local` y después `docker rm arex-local`. Esto descarta el estado temporal.
+
+En Linux o WSL con Node Linux y Docker integrado, instalar las dependencias con `npm ci` en una copia Linux y usar `npm run dev`. Wrangler no soportó Containers nativos en Windows. La distribución Ubuntu local carecía de Node Linux e integración con Docker. No se alteraron estos ajustes.
+
+Repetición de pruebas de backend desde la raíz:
+
+```powershell
+py -m pytest backend/tests -q --disable-warnings --tb=no -p no:cacheprovider
+docker run --rm --name arex-test-suite --cpus 1 --memory 6g --mount "type=bind,source=$PWD\backend\tests,target=/app/backend/tests,readonly" --mount "type=bind,source=$PWD\app.py,target=/app/app.py,readonly" arex:local sh -c "python -m pip install -q --user pytest && python -m pytest backend/tests -p no:cacheprovider -q --disable-warnings --tb=short && cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/cpu.stat"
+```
+
+## Entorno y panel de pruebas
+
+1. Comprobar la cuenta correcta en Workers & Pages y el subdominio asignado. [Containers requiere Workers Paid](https://developers.cloudflare.com/containers/). Si hace falta contratar o activar algo, detenerse. Evitar una segunda aplicación manual o despliegues automáticos desde GitHub.
+2. Solo después de autorización, preparar `.env.cloudflare` ignorado, específico del proyecto de pruebas y con los nombres indicados abajo. Nunca subir el .env general. Revisar que el entorno de la consola no sustituya valores del archivo. El primer despliegue publicaría la dirección [workers.dev](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/). **Los siguientes comandos son futuros y no fueron ejecutados.**
+   
+   ```powershell
+   .\node_modules\.bin\wrangler.cmd login
+   .\node_modules\.bin\wrangler.cmd whoami
+   npm.cmd run deploy -- --secrets-file .env.cloudflare
+   ```
+3. Verificar en Workers & Pages → arex-analytics-test → Settings → Domains & Routes únicamente `https://arex-analytics-test.<subdominio>.workers.dev`, sin preview URLs ni dominios personalizados. Es una URL pública. En Settings → Variables and Secrets comprobar secretos cifrados. En Bindings verificar AREX → ArexContainer. En Containers verificar la imagen arex y la instancia standard-2 al recibir tráfico. Configuración gestionada por Wrangler, sin R2, KV, colas ni rutas DNS.
+4. En Observability comprobar logs del Worker sin invocaciones automáticas ni trazas, logs del contenedor apagados. Comprobar metadatos reales del proveedor con pruebas sintéticas antes de admitir datos sensibles. No enviar URLs, JWT, consultas, audio ni cuerpos a herramientas de diagnóstico. Revisar 401, 429, 5xx, reinicios, tiempos, CPU y memoria.
+5. En Supabase → Authentication → URL Configuration del proyecto de pruebas añadir Redirect URLs exactas `http://127.0.0.1:8010/`, `http://127.0.0.1:18080/`, `http://127.0.0.1:8787/` y, cuando exista, la URL HTTPS de pruebas terminada en /. Establecer Site URL de ese proyecto de pruebas en su URL HTTPS. No sobrescribir la Site URL de un proyecto compartido. Revisar plantillas, alta, confirmación, recuperación y proveedores según la [guía de redirecciones](https://supabase.com/docs/guides/auth/redirect-urls). Tras aprobar producción, configurar por separado app.arexanalytics.com y su redirección HTTPS. Reservar arexanalytics.com para la web comercial.
+
+| Variables | Uso |
+|---|---|
+| SUPABASE_URL, SUPABASE_ANON_KEY | Obligatorias. Usar URL del proyecto y clave publicable o anon. Se entregan al navegador. No usar service_role ni sb_secret. |
+| GEMINI_API_KEY o GOOGLE_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY | Solo servidor. Configurar los proveedores autorizados para chat y transcripción. Sin ellos no se valida IA real. |
+| AREX_DB_ENDPOINT_ALLOWLIST | Opcional, pares host:puerto separados por coma. Vacía impide nuevas conexiones SQL externas. |
+| AREX_GEMINI_MODEL, AREX_OPENAI_MODEL, AREX_CLAUDE_MODEL, AREX_OPENAI_TRANSCRIPTION_MODEL | Opcionales. Omitir para conservar los modelos actuales. |
+| AREX_CONCURRENCY | 16 inicial, entero positivo. Verificar límites con carga. |
+| OPENBLAS_NUM_THREADS, OMP_NUM_THREADS, MKL_NUM_THREADS, NUMEXPR_NUM_THREADS | 1 cada una inicialmente. |
+| AREX_CORS_ORIGINS, SUPABASE_REDIRECT_URL | No reenviadas por Worker. Mismo origen, sin CORS abierto. La interfaz calcula el retorno al origen activo. |
+
+Ver [inicio rápido](https://developers.cloudflare.com/containers/get-started/), [Wrangler](https://developers.cloudflare.com/containers/configuration/wrangler/) y [secretos](https://developers.cloudflare.com/workers/configuration/secrets/). En Docker los administradores locales pueden inspeccionar el entorno. Limitar acceso al daemon y a los archivos locales.
+
+## Evidencia y límites
+
+| Comprobación | Resultado local |
+|---|---|
+| Windows y Linux | 149 pruebas de backend aprobadas en cada entorno, 7 advertencias por ejecución. Linux final 23,78 s. Incluyen Excel, dashboard, KPIs, forecasting, proyectado, exportación CSV/XLSX, informes, autenticación negativa y aislamiento con dobles de prueba. |
+| Imagen | Linux AMD64, usuario 10001, 1.074.392.798 bytes según inspect, pip check sin conflictos. |
+| Wrangler | 3 pruebas Node aprobadas, validación dry-run con build correcto, sin subir. |
+| Docker y Worker Windows | Health, HTML, CSS, JS, favicon y config.js 200. SSE sin token 401, origen externo sin permiso CORS. Cache-Control privado en el Worker. Reinicio y repetición correctos. Un intento directo a los 7 s durante carga falló por arranque incompleto. El smoke espera salud antes de comprobar rutas. |
+| Recorrido sintético | Contenedor efímero sin credenciales reales con identidad y proveedor simulados. Excel de dos SKU a través del Worker, KPI 12, borrado 204. SSE real por HTTP con eventos a 0,069 y 1,538 s más cierre. El doble de prueba no forma parte de la imagen. |
+| Supabase | Desde Docker, Auth settings 200 con clave pública y user 401 sin token. No hubo login positivo, correo, lectura de datos de clientes ni verificación remota de RLS. |
+| Recursos | [standard-2](https://developers.cloudflare.com/containers/platform-details/limits/) ofrece 1 vCPU, 6 GiB RAM y 12 GB disco. Docker limitado a 1 CPU y 6 GiB. Tras reinicio 123,1 MiB y 0,19 % CPU en reposo. Contenedor de pruebas con instalación de pytest incluida, pico 255,9 MiB y 28,79 segundos de CPU acumulada. No son cifras de capacidad multiusuario. |
+
+## Condiciones antes de escalar
+
+1. **Seguridad primero.** En un proyecto aislado probar dos empresas con usuarios exclusivos, un usuario compartido y otro revocado. Comprobar login, cambio de empresa, roles y denegación de IDs ajenos en lectura, edición, SQL, exportación, chat y operaciones sin company_id. Verificar RLS y RPC contra sesiones reales. Si falla, solicitar autorización para exigir empresa y revalidar membresía en todas las rutas. Probar micrófono, proveedor real, descarga y recuperación en navegador. Revisar exposición de /docs y /openapi.json.
+2. **Medir una instancia.** Simular 1, 2, 4 y 8 usuarios con Excel de distintos tamaños, chat y exportaciones simultáneas. Medir RAM máxima, CPU, espera, percentil 95, 503 y reinicios. Ajustar límites de concurrencia y tamaño de página. Probar límites por usuario, empresa e IP antes de abrir tráfico. Definir presupuesto de conexiones para todos los motores y tiempos máximos de consulta. No se configuró un limitador global.
+3. **Externalizar bajo autorización.** Supabase para membresía, sesiones analíticas y versiones de resultados. R2 privado sin acceso público, con objetos por empresa y dataset, autorización en servidor, caducidad y URLs firmadas cortas solo cuando proceda. Evitar persistir claves personales en texto plano. Usar caché distribuida segmentada por empresa, usuario, rol, versión y filtros. Preparar trabajos idempotentes de cálculo en segundo plano con cola, límites, cancelación y reintento. Paginar desde la fuente.
+4. **Probar recuperación.** Actualmente se debe volver a cargar y recalcular tras el apagado. Simular caída durante carga, cálculo, edición y descarga. Exigir restauración consistente y ausencia de duplicados antes de habilitar varias instancias. Después diseñar enrutamiento por particiones o carga con cuota explícita, drenaje y reversión. No crear servicios adicionales sin autorización.

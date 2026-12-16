@@ -10,3 +10,11 @@ data/
 *service_role*
 supabase/.temp/
 supabase/.branches/
+
+# Cloudflare local development
+/node_modules/
+/.wrangler/
+/.dev.vars*
+!/.dev.vars.example
+infra/.wrangler/
+infra/.dev.vars*

@@ -1,0 +1,5 @@
+-r ../backend/requirements.txt
+numpy>=1.26,<3
+statsmodels>=0.14.4,<1
+sqlglot>=26
+psutil>=5.9

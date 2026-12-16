@@ -1,0 +1,26 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "arex-analytics-test",
+  "main": "infra/worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "containers": [{
+    "class_name": "ArexContainer",
+    "scheduling_policy": "durable_object",
+    "observability": { "logs": { "enabled": false } },
+    "images": { "arex": { "dockerfile": "./Dockerfile" } }
+  }],
+  "durable_objects": {
+    "bindings": [{ "name": "AREX", "class_name": "ArexContainer" }]
+  },
+  "exports": {
+    "ArexContainer": { "type": "durable-object", "storage": "sqlite" }
+  },
+  "vars": { "AREX_CONCURRENCY": "16" },
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
+    "traces": { "enabled": false }
+  }
+}

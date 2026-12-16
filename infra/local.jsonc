@@ -1,0 +1,12 @@
+{
+  "name": "arex-loopback",
+  "main": "local.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "observability": { "enabled": false },
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [{ "name": "AREX", "class_name": "LocalArex" }]
+  },
+  "exports": { "LocalArex": { "type": "durable-object", "storage": "sqlite" } }
+}
