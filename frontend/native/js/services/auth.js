@@ -1,5 +1,8 @@
 import { config } from '../core/config.js'
+import { invalidLink, openRecovery, readRecovery, recoveryRedirect, sameBrowser } from './password-recovery.js'
 
+let recoveryAuth
+let recoveryStorageKey
 let clientPromise
 let client
 let authSubscription
@@ -31,6 +34,7 @@ function getClient() {
           persistSession: true,
         },
       })
+      watchAuth(client.auth)
       return client
     })
   }
@@ -49,14 +53,18 @@ function removeCallbackParameters(url, removeHashErrors = false) {
   window.history.replaceState(null, document.title, `${url.pathname}${url.search}${preservedHash}`)
 }
 
-function setRecovery(value) {
-  state.passwordRecovery = value
-  try {
-    if (value) window.sessionStorage.setItem('arex-auth-password-recovery', 'true')
-    else window.sessionStorage.removeItem('arex-auth-password-recovery')
-  } catch {
-    // La sesión de recuperación sigue activa durante esta pestaña aunque el almacenamiento no esté disponible.
-  }
+function watchAuth(auth) {
+  const { data } = auth.onAuthStateChange((event, session) => {
+    if (event === 'INITIAL_SESSION') return
+    if (event === 'PASSWORD_RECOVERY' && session) {
+      recoveryAuth = auth
+      publish({ session: null, passwordRecovery: true, callbackError: '' })
+      return
+    }
+    if (recoveryAuth || state.loading) return
+    publish({ session, callbackError: '' })
+  })
+  authSubscription = data.subscription
 }
 
 function callbackDetails() {
@@ -74,7 +82,7 @@ async function processCallback(supabase, details) {
   const hasOtpParameters = url.searchParams.has('token_hash') || url.searchParams.has('type')
   if (hasOtpParameters) {
     removeCallbackParameters(url)
-    const supportedTypes = ['email', 'signup', 'recovery', 'invite', 'magiclink', 'email_change']
+    const supportedTypes = ['email', 'signup', 'invite', 'magiclink', 'email_change']
     if (!tokenHash || !otpType || !supportedTypes.includes(otpType)) {
       publish({ callbackError: 'El enlace no es válido. Solicita otro correo e inténtalo de nuevo.' })
       return true
@@ -83,7 +91,6 @@ async function processCallback(supabase, details) {
       const type = otpType === 'signup' ? 'email' : otpType
       const { data, error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type })
       if (error) throw error
-      if (otpType === 'recovery') setRecovery(true)
       publish({ session: data.session, callbackError: '' })
     } catch {
       publish({ callbackError: 'El enlace venció o ya fue utilizado. Solicita uno nuevo e inténtalo otra vez.' })
@@ -116,25 +123,25 @@ export function initializeAuth() {
       return { ...state }
     }
     try {
-      const supabase = await getClient()
-      const callback = callbackDetails()
-      const hasOtpCallback = callback.url.searchParams.has('token_hash') || callback.url.searchParams.has('type')
-      const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
-        if (event === 'INITIAL_SESSION' && hasOtpCallback) return
-        const changes = { session, loading: false }
-        if (event === 'PASSWORD_RECOVERY') setRecovery(true)
-        if (event === 'SIGNED_OUT') setRecovery(false)
-        publish(changes)
-      })
-      authSubscription = subscription
-
-      const handled = await processCallback(supabase, callback)
-      if (!handled) {
-        const { data, error } = await supabase.auth.getSession()
-        if (error) throw error
-        let passwordRecovery = false
-        try { passwordRecovery = window.sessionStorage.getItem('arex-auth-password-recovery') === 'true' } catch { /* Sesión normal si sessionStorage está bloqueado. */ }
-        publish({ session: data.session, passwordRecovery, callbackError: '' })
+      const recovery = readRecovery()
+      if (recovery) {
+        try {
+          recoveryAuth = await openRecovery(recovery)
+          recoveryStorageKey = recovery.key
+          watchAuth(recoveryAuth)
+          publish({ passwordRecovery: true, session: null, callbackError: '' })
+        } catch (error) {
+          const message = error.message === sameBrowser ? sameBrowser : invalidLink
+          publish({ session: null, passwordRecovery: false, callbackError: message })
+        }
+      } else {
+        const callback = callbackDetails()
+        const supabase = await getClient()
+        if (!await processCallback(supabase, callback)) {
+          const { data, error } = await supabase.auth.getSession()
+          if (error) throw error
+          if (!recoveryAuth) publish({ session: data.session, callbackError: '' })
+        }
       }
     } catch {
       publish({ clientError: 'No se pudo conectar con Supabase. Revisa la configuración pública y la disponibilidad del SDK.' })
@@ -181,20 +188,38 @@ export async function signUp({ email, password, fullName, companyName, country, 
 export async function sendPasswordRecovery(email) {
   const supabase = await requireClient()
   const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
-    redirectTo: config.authRedirectUrl || new URL('./', window.location.href).href,
+    redirectTo: recoveryRedirect(),
   })
   if (error) throw error
 }
 
+async function finishRecovery() {
+  let revoked = false
+  try {
+    const { error } = await recoveryAuth.signOut({ scope: 'local' })
+    revoked = !error
+  } catch {
+    // The password may already have changed. Never submit it a second time.
+  }
+  if (!revoked && !recoveryStorageKey) throw new Error('No se pudo cerrar la sesión.')
+  if (recoveryStorageKey) sessionStorage.removeItem(recoveryStorageKey)
+  authSubscription?.unsubscribe()
+  recoveryAuth = null
+  recoveryStorageKey = null
+  window.history.replaceState(null, document.title, '/#/login')
+  publish({ session: null, passwordRecovery: false, callbackError: '' })
+  return revoked
+}
+
 export async function updatePassword(password) {
-  const supabase = await requireClient()
-  const { error } = await supabase.auth.updateUser({ password })
+  if (!state.passwordRecovery || !recoveryAuth) throw new Error(invalidLink)
+  const { error } = await recoveryAuth.updateUser({ password })
   if (error) throw error
-  await supabase.auth.signOut()
-  setRecovery(false)
+  return finishRecovery()
 }
 
 export async function signOut() {
+  if (recoveryAuth) return finishRecovery()
   const supabase = await requireClient()
   const { error } = await supabase.auth.signOut()
   if (error) throw error

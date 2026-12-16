@@ -80,24 +80,24 @@ docker run --rm --name arex-test-suite --cpus 1 --memory 6g --mount "type=bind,s
 ## Entorno y panel de pruebas
 
 1. Comprobar la cuenta correcta en Workers & Pages y el subdominio asignado. [Containers requiere Workers Paid](https://developers.cloudflare.com/containers/). Si hace falta contratar o activar algo, detenerse. Evitar una segunda aplicación manual o despliegues automáticos desde GitHub.
-2. Solo después de autorización, preparar `.env.cloudflare` ignorado, específico del proyecto de pruebas y con los nombres indicados abajo. Nunca subir el .env general. Revisar que el entorno de la consola no sustituya valores del archivo. El primer despliegue publicaría la dirección [workers.dev](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/). **Los siguientes comandos son futuros y no fueron ejecutados.**
+2. El panel de arex-analytics-test administra AREX_CONCURRENCY, SUPABASE_URL y SUPABASE_ANON_KEY. [keep_vars](https://developers.cloudflare.com/workers/wrangler/configuration/) conserva las variables del panel en futuros despliegues. Mantener esos nombres fuera de vars y de los argumentos de despliegue. Los secretos existentes se conservan por separado. No cargar archivos .env. Tras un cambio, el contenedor recibirá el entorno en su siguiente arranque. Coordinar la parada para evitar pérdidas de sesiones. Ejecutar estos comandos solo con autorización.
    
    ```powershell
    .\node_modules\.bin\wrangler.cmd login
    .\node_modules\.bin\wrangler.cmd whoami
-   npm.cmd run deploy -- --secrets-file .env.cloudflare
+   npm.cmd run deploy
    ```
-3. Verificar en Workers & Pages → arex-analytics-test → Settings → Domains & Routes únicamente `https://arex-analytics-test.<subdominio>.workers.dev`, sin preview URLs ni dominios personalizados. Es una URL pública. En Settings → Variables and Secrets comprobar secretos cifrados. En Bindings verificar AREX → ArexContainer. En Containers verificar la imagen arex y la instancia standard-2 al recibir tráfico. Configuración gestionada por Wrangler, sin R2, KV, colas ni rutas DNS.
+3. Verificar en Workers & Pages → arex-analytics-test → Settings → Domains & Routes únicamente `https://arex-analytics-test.<subdominio>.workers.dev`, sin preview URLs ni dominios personalizados. Es una URL pública. En Settings → Variables and Secrets confirmar los tres nombres sin imprimir valores. En Bindings verificar AREX → ArexContainer. En Containers verificar la imagen arex y la instancia standard-2 al recibir tráfico. Configuración gestionada por Wrangler, sin R2, KV, colas ni rutas DNS.
 4. En Observability comprobar logs del Worker sin invocaciones automáticas ni trazas, logs del contenedor apagados. Comprobar metadatos reales del proveedor con pruebas sintéticas antes de admitir datos sensibles. No enviar URLs, JWT, consultas, audio ni cuerpos a herramientas de diagnóstico. Revisar 401, 429, 5xx, reinicios, tiempos, CPU y memoria.
 5. En Supabase → Authentication → URL Configuration del proyecto de pruebas añadir Redirect URLs exactas `http://127.0.0.1:8010/`, `http://127.0.0.1:18080/`, `http://127.0.0.1:8787/` y, cuando exista, la URL HTTPS de pruebas terminada en /. Establecer Site URL de ese proyecto de pruebas en su URL HTTPS. No sobrescribir la Site URL de un proyecto compartido. Revisar plantillas, alta, confirmación, recuperación y proveedores según la [guía de redirecciones](https://supabase.com/docs/guides/auth/redirect-urls). Tras aprobar producción, configurar por separado app.arexanalytics.com y su redirección HTTPS. Reservar arexanalytics.com para la web comercial.
 
 | Variables | Uso |
 |---|---|
 | SUPABASE_URL, SUPABASE_ANON_KEY | Obligatorias. Usar URL del proyecto y clave publicable o anon. Se entregan al navegador. No usar service_role ni sb_secret. |
-| GEMINI_API_KEY o GOOGLE_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY | Solo servidor. Configurar los proveedores autorizados para chat y transcripción. Sin ellos no se valida IA real. |
+| IA por usuario (BYOK) | El Worker excluye claves globales de proveedores. No configurarlas tampoco en Docker local. Las claves temporales se asocian al usuario y proveedor en memoria. Una misma cuenta reutiliza la clave entre sus empresas autorizadas. No existe separación por empresa para esa cuenta. |
 | AREX_DB_ENDPOINT_ALLOWLIST | Opcional, pares host:puerto separados por coma. Vacía impide nuevas conexiones SQL externas. |
 | AREX_GEMINI_MODEL, AREX_OPENAI_MODEL, AREX_CLAUDE_MODEL, AREX_OPENAI_TRANSCRIPTION_MODEL | Opcionales. Omitir para conservar los modelos actuales. |
-| AREX_CONCURRENCY | 16 inicial, entero positivo. Verificar límites con carga. |
+| AREX_CONCURRENCY | 16 en el panel, también valor predeterminado de Docker. Admite un entero positivo en texto o como número JSON. Verificar límites con carga. |
 | OPENBLAS_NUM_THREADS, OMP_NUM_THREADS, MKL_NUM_THREADS, NUMEXPR_NUM_THREADS | 1 cada una inicialmente. |
 | AREX_CORS_ORIGINS, SUPABASE_REDIRECT_URL | No reenviadas por Worker. Mismo origen, sin CORS abierto. La interfaz calcula el retorno al origen activo. |
 
@@ -114,6 +114,12 @@ Ver [inicio rápido](https://developers.cloudflare.com/containers/get-started/),
 | Recorrido sintético | Contenedor efímero sin credenciales reales con identidad y proveedor simulados. Excel de dos SKU a través del Worker, KPI 12, borrado 204. SSE real por HTTP con eventos a 0,069 y 1,538 s más cierre. El doble de prueba no forma parte de la imagen. |
 | Supabase | Desde Docker, Auth settings 200 con clave pública y user 401 sin token. No hubo login positivo, correo, lectura de datos de clientes ni verificación remota de RLS. |
 | Recursos | [standard-2](https://developers.cloudflare.com/containers/platform-details/limits/) ofrece 1 vCPU, 6 GiB RAM y 12 GB disco. Docker limitado a 1 CPU y 6 GiB. Tras reinicio 123,1 MiB y 0,19 % CPU en reposo. Contenedor de pruebas con instalación de pytest incluida, pico 255,9 MiB y 28,79 segundos de CPU acumulada. No son cifras de capacidad multiusuario. |
+
+## Revisión posterior de variables y BYOK
+
+Se probó el arranque del Worker con un runtime simulado y la clave publicable con el SDK de Supabase mediante transporte HTTP simulado. Las pruebas de chat sustituyen la identidad, el RPC de membresía y el proveedor. Una cuenta sin clave recibió 503 y una con clave recibió 403 al solicitar una empresa ajena. La misma cuenta usó su clave en dos empresas permitidas. Eliminarla afecta a esa cuenta en todas sus empresas. Si se requiere separación por empresa, hará falta cambiar el alcance de la configuración, selección, uso y borrado de claves previa autorización.
+
+Repetir con Node 24 mediante `npm.cmd run validate` y con Python mediante `py -m pytest infra/test_cloudflare.py backend/tests -q --tb=short`. La validación local no consulta los valores del panel ni certifica la configuración remota.
 
 ## Condiciones antes de escalar
 

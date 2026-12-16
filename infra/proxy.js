@@ -1,14 +1,18 @@
 export const singleton = 'arex-singleton'
 
 const names = [
-  'SUPABASE_URL', 'SUPABASE_ANON_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY',
-  'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'AREX_DB_ENDPOINT_ALLOWLIST',
+  'SUPABASE_URL', 'SUPABASE_ANON_KEY',
+  'AREX_DB_ENDPOINT_ALLOWLIST',
   'AREX_OPENAI_TRANSCRIPTION_MODEL', 'AREX_OPENAI_MODEL', 'AREX_GEMINI_MODEL',
   'AREX_CLAUDE_MODEL', 'AREX_CONCURRENCY', 'OPENBLAS_NUM_THREADS',
   'OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS',
 ]
 
 export function environment(env) {
+  // Dashboard bindings may be JSON numbers. Container environment values must be strings.
+  if (Number.isSafeInteger(env.AREX_CONCURRENCY) && env.AREX_CONCURRENCY > 0) {
+    env = { ...env, AREX_CONCURRENCY: String(env.AREX_CONCURRENCY) }
+  }
   return Object.fromEntries(names.filter(k => typeof env[k] === 'string' && env[k])
     .map(k => [k, env[k]]))
 }

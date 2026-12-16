@@ -44,7 +44,7 @@ const modeDetails = {
   },
   'reset-password': {
     title: 'Nueva contraseña',
-    description: 'Elige una contraseña nueva para tu cuenta AREX.',
+    description: 'Usa al menos 8 caracteres y una contraseña diferente de la anterior.',
     submit: 'Actualizar contraseña',
   },
 }
@@ -118,9 +118,21 @@ export function renderAuthView(root, { mode, configured, callbackError, clientEr
   }
   if (mode === 'signup' || mode === 'reset-password') {
     form.append(
-      makeField({ name: 'password', label: 'Contraseña', type: 'password', autocomplete: mode === 'signup' ? 'new-password' : 'new-password', minLength: 8, maxLength: 128 }),
+      makeField({ name: 'password', label: mode === 'reset-password' ? 'Nueva contraseña' : 'Contraseña', type: 'password', autocomplete: 'new-password', minLength: 8, maxLength: 128 }),
       makeField({ name: 'confirmPassword', label: 'Confirmar contraseña', type: 'password', autocomplete: 'new-password', minLength: 8, maxLength: 128 }),
     )
+  }
+  if (mode === 'reset-password') {
+    const toggle = element('button', 'auth-text-button auth-forgot-link', 'Mostrar contraseñas')
+    toggle.type = 'button'
+    toggle.setAttribute('aria-pressed', 'false')
+    toggle.addEventListener('click', () => {
+      const visible = toggle.getAttribute('aria-pressed') !== 'true'
+      for (const input of form.querySelectorAll('input')) input.type = visible ? 'text' : 'password'
+      toggle.setAttribute('aria-pressed', String(visible))
+      toggle.textContent = visible ? 'Ocultar contraseñas' : 'Mostrar contraseñas'
+    })
+    form.append(toggle)
   }
   const submit = element('button', 'auth-submit', details.submit)
   submit.type = 'submit'

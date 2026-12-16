@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import json
+
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -33,6 +36,11 @@ def get_current_user(
 
         response = create_client(*configuration).auth.get_user(credentials.credentials)
         user = response.user
+        # Supabase has authenticated this exact JWT. Its AMR can only restrict
+        # access here. Identity and permissions never come from a local decode.
+        _, payload, _ = credentials.credentials.split(".")
+        claims = json.loads(base64.urlsafe_b64decode(payload + "==="))
+        recovery = any(item.get("method") == "recovery" for item in claims.get("amr", []))
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -45,6 +53,12 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="La sesión no es válida o ha expirado.",
             headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if recovery:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Completa la recuperación de contraseña e inicia sesión para acceder a AREX.",
         )
 
     return {

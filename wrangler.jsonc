@@ -17,7 +17,7 @@
   "exports": {
     "ArexContainer": { "type": "durable-object", "storage": "sqlite" }
   },
-  "vars": { "AREX_CONCURRENCY": "16" },
+  "keep_vars": true,
   "observability": {
     "enabled": true,
     "logs": { "enabled": true, "invocation_logs": false },

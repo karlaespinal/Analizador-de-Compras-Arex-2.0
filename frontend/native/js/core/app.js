@@ -87,7 +87,13 @@ function friendlyAuthError(error, mode) {
   if (message.includes('empresa') && (message.includes('duplicate') || message.includes('unique'))) return 'Ya existe una empresa con ese nombre y país. Contacta al administrador de esa empresa.'
   if (mode === 'signup') return 'No se pudo crear la cuenta. Revisa los datos o intenta iniciar sesión.'
   if (mode === 'recover') return 'No se pudo enviar el correo. Inténtalo nuevamente más tarde.'
-  if (mode === 'reset-password') return 'No se pudo actualizar la contraseña. Solicita un enlace de recuperación nuevo.'
+  if (mode === 'reset-password') {
+    if (error?.code === 'same_password') return 'Elige una contraseña diferente de la anterior.'
+    if (error?.code === 'weak_password') return 'Elige una contraseña más segura según la política de tu cuenta.'
+    if (message.includes('no coinciden')) return 'Las contraseñas no coinciden.'
+    if (message.includes('8 caracteres')) return 'La contraseña debe tener al menos 8 caracteres.'
+    return 'No se pudo actualizar la contraseña. Si tu enlace venció, solicita uno nuevo.'
+  }
   return error instanceof Error ? error.message : 'No se pudo iniciar sesión. Inténtalo nuevamente.'
 }
 
@@ -114,10 +120,12 @@ async function handleAuthSubmit(mode, values) {
     if (mode === 'reset-password') {
       if (values.password.length < 8) throw new Error('La contraseña debe tener al menos 8 caracteres.')
       if (values.password !== values.confirmPassword) throw new Error('Las contraseñas no coinciden.')
-      await updatePassword(values.password)
+      const revoked = await updatePassword(values.password)
       return {
         navigate: 'login',
-        notice: { kind: 'success', message: 'Contraseña actualizada. Ya puedes iniciar sesión.' },
+        notice: revoked
+          ? { kind: 'success', message: 'Contraseña actualizada. Ya puedes iniciar sesión.' }
+          : { kind: 'info', message: 'Contraseña actualizada. Cerramos la sesión en esta pestaña, pero no pudimos confirmar el cierre en Supabase.' },
       }
     }
     throw new Error('La operación solicitada no está disponible.')
@@ -158,6 +166,10 @@ function render() {
     return
   }
 
+  if (authState.passwordRecovery && currentRoute() !== 'reset-password') {
+    navigate('reset-password', { replace: true })
+    return
+  }
   const userId = authState.session?.user?.id ?? ''
   if (!userId && (appearanceReadyUser || appearanceLoadingUser)) {
     resetAppearanceForSignedOutUser()
@@ -188,11 +200,7 @@ function render() {
     return
   }
 
-  if (authState.passwordRecovery && route !== 'reset-password') {
-    navigate('reset-password', { replace: true })
-    return
-  }
-  if (route === 'reset-password' && (!authState.passwordRecovery || !authState.session)) {
+  if (route === 'reset-password' && !authState.passwordRecovery) {
     if (!pendingNotice) pendingNotice = { kind: 'error', message: 'Abre primero el enlace válido de recuperación enviado a tu correo.' }
     navigate('login', { replace: true })
     return
@@ -249,26 +257,20 @@ function render() {
   })
 }
 
-observeNavigation(render)
+observeNavigation(() => {
+  // Same-document email callbacks only trigger hashchange. Bootstrap them
+  // before the normal router can replace the fragment or open the shell.
+  const hash = window.location.hash
+  if (hash.startsWith('#/reset-password?') || /[#&]type=recovery(?:&|$)/.test(hash)
+      || hash.startsWith('#error=')) {
+    window.location.reload()
+    return
+  }
+  render()
+})
 subscribeAuth((nextState) => {
   authState = nextState
-  if (nextState.passwordRecovery && currentRoute() !== 'reset-password') {
-    navigate('reset-password', { replace: true })
-    return
-  }
-  if (nextState.session && !nextState.passwordRecovery && ['', 'login'].includes(currentRoute())) {
-    navigate('dashboard', { replace: true })
-    return
-  }
   render()
 })
 
-initializeAuth().then(() => {
-  if (authState.session && !authState.passwordRecovery && ['', 'login'].includes(currentRoute())) {
-    navigate('dashboard', { replace: true })
-  } else {
-    render()
-  }
-}).catch(() => {
-  render()
-})
+void initializeAuth()
