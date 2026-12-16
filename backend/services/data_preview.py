@@ -86,8 +86,9 @@ def crear_vista_previa(
     header_row: int = 1,
     owner_id: str | None = None,
     company_id: str | None = None,
+    replace_dataset_id: str | None = None,
 ) -> dict:
-    """Lee y normaliza un archivo con la lógica heredada, sin conservarlo ni devolverlo completo."""
+    """Construye la vista previa antes de sustituir la fuente temporal."""
     safe_filename, sheets, selected_sheet, dataframe = cargar_dataframe_temporal(
         filename, content, sheet, header_row
     )
@@ -99,12 +100,11 @@ def crear_vista_previa(
     if len(dataframe.columns) > MAX_COLUMNS:
         raise DataPreviewError("El archivo supera el límite de 250 columnas.", 413)
 
-    dataset_id = create_data_session(owner_id, safe_filename, dataframe, company_id) if owner_id else None
     preview = json.loads(
         dataframe.head(PREVIEW_ROWS).to_json(orient="records", date_format="iso", force_ascii=False)
     )
-    return {
-        "dataset_id": dataset_id,
+    payload = {
+        "dataset_id": None,
         "filename": safe_filename,
         "rows": len(dataframe),
         "columns": [str(column) for column in dataframe.columns],
@@ -115,3 +115,8 @@ def crear_vista_previa(
         "header_row": header_row,
         "preview_limit": PREVIEW_ROWS,
     }
+    if owner_id:
+        payload["dataset_id"] = create_data_session(
+            owner_id, safe_filename, dataframe, company_id, replace_dataset_id=replace_dataset_id,
+        )
+    return payload

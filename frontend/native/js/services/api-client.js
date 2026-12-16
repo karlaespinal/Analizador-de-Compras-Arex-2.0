@@ -1,3 +1,4 @@
+import { getActiveCompanyId } from './active-company.js'
 import { config } from '../core/config.js'
 
 function apiUrl(path) {
@@ -13,13 +14,17 @@ async function responseError(response) {
   } catch {
     // La respuesta puede no contener JSON; se conserva el error HTTP genérico.
   }
-  return new Error(detail)
+  return Object.assign(new Error(detail), { status: response.status })
 }
 
 function makeHeaders(token, headers, hasJsonBody) {
   const result = new Headers(headers)
   if (hasJsonBody && !result.has('Content-Type')) result.set('Content-Type', 'application/json')
-  if (token) result.set('Authorization', `Bearer ${token}`)
+  if (token) {
+    result.set('Authorization', `Bearer ${token}`)
+    const company = getActiveCompanyId()
+    if (company) result.set('X-AREX-Company', company)
+  }
   return result
 }
 

@@ -2,6 +2,7 @@
 
 import json
 import re
+from threading import BoundedSemaphore
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.responses import StreamingResponse
@@ -9,7 +10,6 @@ from fastapi.responses import StreamingResponse
 from backend.schemas.data_editor import DataEditorRequest, DataEditorResponse, DataEditorVersionRequest
 from backend.schemas.data_lineal import DataExportRequest, DataQueryRequest, DataQueryResponse
 from backend.schemas.data_preview import DataPreviewResponse
-from backend.services.projected_settings import verify_projected_company, ProjectedSettingsError
 from backend.security import get_current_user
 from backend.services.data_editor import (
     DataEditorConflict,
@@ -25,9 +25,12 @@ from backend.services.data_sessions import (
     delete_data_session,
     get_data_session,
     matching_row_positions,
+    list_data_sessions,
+    IDLE_SECONDS,
 )
 from core.carga import detectar_mapeo
 
+_parsers = BoundedSemaphore(2)
 router = APIRouter(prefix="/data", tags=["data"])
 
 
@@ -43,15 +46,18 @@ def _editor_http_error(exc: Exception) -> HTTPException:
 def upload_data_preview(
     file: UploadFile = File(...),
     company_id: str | None = Form(default=None),
+    replace_dataset_id: str | None = Form(default=None),
     sheet: str | None = Form(default=None),
     header_row: int = Form(default=1, ge=1, le=50),
     current_user: dict[str, str] = Depends(get_current_user),
 ) -> DataPreviewResponse:
     """Lee una fuente autenticada y responde solo con metadatos y 100 filas de muestra."""
+    if not _parsers.acquire(blocking=False):
+        file.file.close()
+        raise HTTPException(503, "Hay dos archivos en proceso. Inténtalo de nuevo en unos segundos.")
     try:
-        if company_id:
-            verify_projected_company(current_user, company_id)
         payload = crear_vista_previa(
+            replace_dataset_id=replace_dataset_id,
             company_id=company_id,
             filename=file.filename or "",
             content=file.file.read(20 * 1024 * 1024 + 1),
@@ -59,11 +65,17 @@ def upload_data_preview(
             header_row=header_row,
             owner_id=current_user["id"],
         )
-    except (DataPreviewError, DataSessionError, ProjectedSettingsError) as exc:
+    except (DataPreviewError, DataSessionError) as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     finally:
+        _parsers.release()
         file.file.close()
     return DataPreviewResponse(**payload)
+
+
+@router.get("/sources")
+def active_sources(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
+    return {"sources": list_data_sessions(current_user["id"]), "idle_minutes": IDLE_SECONDS // 60}
 
 
 @router.post("/query", response_model=DataQueryResponse)

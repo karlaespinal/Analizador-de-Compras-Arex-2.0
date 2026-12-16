@@ -15,7 +15,7 @@ from uuid import uuid4
 import pandas as pd
 
 from backend.schemas.integration import IntegrationOperationRequest
-from backend.services.data_sessions import DataSessionError, create_data_session, delete_data_session
+from backend.services.data_sessions import DataSessionError, create_data_session
 from core.carga import detectar_mapeo
 from core.integracion_datos import (
     EXTENSIONES_INTEGRACION,
@@ -420,12 +420,17 @@ def publish_integration_result(integration_id: str, owner_id: str) -> dict:
     with _access(integration_id, owner_id) as session:
         if session.result is None:
             raise IntegrationSessionError("Ejecuta la integración antes de publicar su resultado.", 409)
-        if session.published_dataset_id:
-            delete_data_session(session.published_dataset_id, owner_id)
-            session.published_dataset_id = None
         filename = f"{session.result_filename}.csv"
         try:
-            dataset_id = create_data_session(owner_id, filename, session.result, session.company_id)
+            try:
+                dataset_id = create_data_session(
+                    owner_id, filename, session.result, session.company_id,
+                    replace_dataset_id=session.published_dataset_id,
+                )
+            except DataSessionError as exc:
+                if exc.status_code != 404:
+                    raise
+                dataset_id = create_data_session(owner_id, filename, session.result, session.company_id)
         except DataSessionError as exc:
             raise IntegrationSessionError(exc.detail, exc.status_code) from exc
         session.published_dataset_id = dataset_id

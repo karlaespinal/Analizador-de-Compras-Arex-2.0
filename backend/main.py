@@ -1,8 +1,10 @@
 """Punto de entrada FastAPI para AREX 2.0."""
 
+import asyncio
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -19,12 +21,31 @@ from backend.api.routes.related_tables import router as related_tables_router
 from backend.api.routes.reports import router as reports_router
 from backend.api.routes.sellers import router as sellers_router
 from backend.config import get_allowed_origins
+from backend.dataset_access import bind_dataset_scope
+from backend.services.data_sessions import purge_expired_sessions
 
 FRONTEND_DIR = Path(__file__).resolve().parents[1] / "frontend" / "native"
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async def sweep():
+        while True:
+            await asyncio.sleep(60)
+            await asyncio.to_thread(purge_expired_sessions)
+
+    cleaner = asyncio.create_task(sweep())
+    try:
+        yield
+    finally:
+        cleaner.cancel()
+        with suppress(asyncio.CancelledError):
+            await cleaner
+
+
 def create_app() -> FastAPI:
     app = FastAPI(
+        lifespan=lifespan,
         title="AREX API",
         description="API inicial de la nueva plataforma AREX.",
         version="0.1.0",
@@ -39,17 +60,13 @@ def create_app() -> FastAPI:
             allow_headers=["*"],
         )
     app.include_router(health_router, prefix="/api/v1")
-    app.include_router(arex_router, prefix="/api/v1")
-    app.include_router(integration_router, prefix="/api/v1")
-    app.include_router(data_router, prefix="/api/v1")
-    app.include_router(dashboard_router, prefix="/api/v1")
-    app.include_router(forecasting_router, prefix="/api/v1")
+    for router in (
+        arex_router, integration_router, data_router, dashboard_router, forecasting_router,
+        live_router, projected_router, reports_router, sellers_router,
+    ):
+        app.include_router(router, prefix="/api/v1", dependencies=[Depends(bind_dataset_scope)])
     app.include_router(related_tables_router, prefix="/api/v1")
-    app.include_router(live_router, prefix="/api/v1")
-    app.include_router(projected_router, prefix="/api/v1")
     app.include_router(preferences_router, prefix="/api/v1")
-    app.include_router(reports_router, prefix="/api/v1")
-    app.include_router(sellers_router, prefix="/api/v1")
     if not (FRONTEND_DIR / "index.html").is_file():
         raise RuntimeError(f"No se encontró el frontend nativo de AREX: {FRONTEND_DIR}")
     # Mount al final para que /docs y todas las rutas /api/v1 mantengan prioridad.

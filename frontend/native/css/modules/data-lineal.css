@@ -72,3 +72,7 @@
 .data-native-column-mapping-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; padding-top: 12px; }
 .data-native-column-mapping-grid .native-field { min-width: 0; }
 @media (max-width: 680px) { .data-native-column-mapping-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } }
+
+.data-native-sources { margin-top: 12px; }
+.data-native-source-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.data-native-source-row .data-native-privacy { min-width: 0; margin: 0; font-size: .714286rem; overflow-wrap: anywhere; }

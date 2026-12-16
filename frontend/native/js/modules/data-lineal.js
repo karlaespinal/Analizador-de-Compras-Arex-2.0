@@ -1,6 +1,6 @@
 import { bindAgent, unbindAgent } from '../services/agent.js'
 import { button, dataTable, element, feedback, field, selectInput, textInput } from '../core/dom.js'
-import { clearActiveDataset, getActiveDataset, setActiveDataset } from '../services/active-dataset.js'
+import { clearActiveAnalysis, clearActiveDataset, getActiveDataset, setActiveDataset } from '../services/active-dataset.js'
 import { getActiveCompanyId } from '../services/active-company.js'
 import { downloadFile, requestApi, uploadFile } from '../services/api-client.js'
 import { navigate } from '../core/router.js'
@@ -32,6 +32,8 @@ function emptyState() {
     file: null,
     fileDatasetId: '',
     accessToken: '',
+    companyId: getActiveCompanyId(),
+    sources: null,
     dataset: null,
     pageData: null,
     search: '',
@@ -53,7 +55,7 @@ let state = emptyState()
 
 function deleteDataset(datasetId, token) {
   if (!datasetId || !token) return Promise.resolve()
-  return requestApi(`/api/v1/data/${encodeURIComponent(datasetId)}`, { method: 'DELETE', token }).catch(() => undefined)
+  return requestApi(`/api/v1/data/${encodeURIComponent(datasetId)}`, { method: 'DELETE', token })
 }
 
 function heading() {
@@ -124,22 +126,24 @@ async function submitFile(container, event) {
     render(container)
     return
   }
+  if (current.busy || current.hydrating || current.companyId !== getActiveCompanyId()) return
+  current.queryController?.abort()
+  window.clearTimeout(current.queryTimer)
+  current.tableBusy = false
   current.busy = true
+  current.sources = null
   render(container)
   try {
     const result = await uploadFile('/api/v1/data/preview', current.file, {
-      company_id: getActiveCompanyId(),
+      company_id: current.companyId,
+      replace_dataset_id: current.dataset?.dataset_id,
       header_row: current.headerRow,
       ...(current.sheet ? { sheet: current.sheet } : {}),
     }, current.accessToken)
-    if (state !== current) {
-      await deleteDataset(result.dataset_id, current.accessToken)
-      return
-    }
-    const oldDatasetId = current.dataset?.dataset_id
-    current.dataset = result
+    if (state !== current || current.companyId !== getActiveCompanyId()) return
+    current.dataset = { ...result, company_id: current.companyId }
     current.fileDatasetId = result.dataset_id
-    setActiveDataset({ ...result, company_id: getActiveCompanyId() })
+    setActiveDataset(current.dataset)
     current.sheet = result.selected_sheet ?? ''
     current.headerRow = result.header_row
     current.search = ''
@@ -154,10 +158,16 @@ async function submitFile(container, event) {
       search: '',
     }
     render(container)
-    if (oldDatasetId && oldDatasetId !== result.dataset_id) void deleteDataset(oldDatasetId, current.accessToken)
     startQuery(container, 1)
   } catch (error) {
-    if (state === current) current.error = error instanceof Error ? error.message : 'No se pudo procesar el archivo.'
+    if (state !== current) return
+    current.error = error instanceof Error ? error.message : 'No se pudo procesar el archivo.'
+    if (error.status === 404 && current.dataset) {
+      clearActiveDataset(current.dataset.dataset_id)
+      current.dataset = null
+      current.pageData = null
+      current.error += ' Pulsa Analizar archivo para repetir la carga.'
+    }
   } finally {
     if (state === current) {
       current.busy = false
@@ -166,17 +176,74 @@ async function submitFile(container, event) {
   }
 }
 
-async function clearFile(container) {
+async function clearFile(container, datasetId = state.dataset?.dataset_id) {
   const current = state
-  const datasetId = current.dataset?.dataset_id
-  const token = current.accessToken
-  clearActiveDataset(datasetId)
-  current.queryController?.abort()
-  window.clearTimeout(current.queryTimer)
-  state = emptyState()
-  state.accessToken = token
+  if (current.busy || current.companyId !== getActiveCompanyId()) return
+  current.busy = true
+  current.error = ''
   render(container)
-  await deleteDataset(datasetId, token)
+  try {
+    await deleteDataset(datasetId, current.accessToken)
+    if (current !== state || current.companyId !== getActiveCompanyId()) return
+    if (datasetId && datasetId !== current.dataset?.dataset_id) {
+      clearActiveAnalysis(datasetId)
+      current.sources = null
+      await showSources(container)
+      return
+    }
+    if (datasetId) clearActiveDataset(datasetId)
+    current.queryController?.abort()
+    window.clearTimeout(current.queryTimer)
+    state = { ...emptyState(), accessToken: current.accessToken }
+    render(container)
+  } catch {
+    current.error = 'No se pudo confirmar la eliminación. La fuente sigue visible para que puedas reintentar.'
+  } finally {
+    current.busy = false
+    if (state === current) render(container)
+  }
+}
+
+async function showSources(container) {
+  const current = state
+  current.busy = true
+  render(container)
+  try {
+    current.sources = await requestApi('/api/v1/data/sources', { token: current.accessToken })
+  } catch {
+    current.error = 'No se pudieron consultar tus fuentes activas. Inténtalo de nuevo.'
+  } finally {
+    current.busy = false
+    if (state === current) render(container)
+  }
+}
+
+function renderSources(card, container, current) {
+  const toggle = button(current.sources ? 'Ocultar mis fuentes' : 'Ver mis fuentes en memoria', 'data-native-button data-native-button--subtle', () => {
+    if (!current.sources) return void showSources(container)
+    current.sources = null
+    render(container)
+  }, { disabled: current.busy || current.hydrating })
+  toggle.setAttribute('aria-expanded', String(Boolean(current.sources)))
+  const panel = element('div', 'data-native-sources')
+  panel.append(toggle)
+  card.append(panel)
+  if (!current.sources) return
+  const { sources, idle_minutes: minutes } = current.sources
+  const context = current.companyId ? 'en esta empresa' : 'en tu espacio personal'
+  const count = sources.length === 1 ? '1 fuente' : `${sources.length} fuentes`
+  panel.append(element('p', 'data-native-privacy', `Tienes ${count} ${context}. Caducan tras ${minutes} min sin uso. Liberar una fuente afecta también a otras pestañas que la utilicen.`))
+  for (const source of sources) {
+    const row = element('div', 'data-native-source-row')
+    const active = source.dataset_id === current.dataset?.dataset_id
+    row.append(element('span', 'data-native-privacy', `${source.filename} · ${(source.memory_bytes / 1048576).toFixed(2)} MiB · ${Math.floor(source.idle_seconds / 60)} min sin uso${active ? ' · Actual' : ''}`))
+    if (!active) row.append(button('Liberar', 'data-native-button data-native-button--subtle', () => {
+      if (window.confirm(`¿Liberar «${source.filename}»? Se perderán los cambios temporales de esta fuente.`)) {
+        void clearFile(container, source.dataset_id)
+      }
+    }, { disabled: current.busy }))
+    panel.append(row)
+  }
 }
 
 async function sendToProjected(container) {
@@ -260,7 +327,7 @@ function renderUpload(container) {
   const fileInput = textInput({ name: 'file', type: 'file' })
   fileInput.accept = '.csv,.xlsx,.xlsm'
   fileInput.className = 'data-native-file-input'
-  fileInput.disabled = current.busy
+  fileInput.disabled = current.busy || current.hydrating
   fileInput.addEventListener('change', () => {
     const selected = fileInput.files?.[0] ?? null
     state.file = selected
@@ -272,7 +339,7 @@ function renderUpload(container) {
   })
   fileLabel.append(element('span', 'data-native-file-mark', '▤'))
   const fileCopy = element('span', 'data-native-file-copy')
-  fileCopy.append(element('strong', '', current.file?.name ?? 'Selecciona un archivo para analizar'), element('small', '', current.file ? `${(current.file.size / 1048576).toFixed(2)} MB` : 'La fuente permanece disponible hasta usar Limpiar en Datos Lineal.'))
+  fileCopy.append(element('strong', '', current.file?.name ?? current.dataset?.filename ?? 'Selecciona un archivo para analizar'), element('small', '', current.file ? `${(current.file.size / 1048576).toFixed(2)} MB` : 'Puedes reemplazar la fuente seleccionando otro archivo.'))
   fileLabel.append(fileCopy, element('span', 'data-native-file-action', 'Examinar'), fileInput)
 
   const options = element('div', 'data-native-options')
@@ -286,14 +353,15 @@ function renderUpload(container) {
   headerControl.addEventListener('input', () => { state.headerRow = Math.max(1, Math.min(50, Number(headerControl.value) || 1)) })
   options.append(field('Fila de encabezado', headerControl))
   const actions = element('div', 'data-native-actions')
-  if (current.file) actions.append(button('Limpiar', 'data-native-button data-native-button--subtle', () => { void clearFile(container) }, { disabled: current.busy }))
-  actions.append(button(current.busy ? 'Procesando…' : current.dataset ? 'Actualizar vista previa' : 'Analizar archivo', 'data-native-button', null, { type: 'submit', disabled: current.busy || !current.file }))
+  if (current.file || current.dataset) actions.append(button('Limpiar', 'data-native-button data-native-button--subtle', () => { void clearFile(container) }, { disabled: current.busy }))
+  actions.append(button(current.busy ? 'Procesando…' : current.dataset ? 'Actualizar vista previa' : 'Analizar archivo', 'data-native-button', null, { type: 'submit', disabled: current.busy || current.hydrating || !current.file }))
   options.append(actions)
   form.append(fileLabel, options)
   form.addEventListener('submit', (event) => { void submitFile(container, event) })
   card.append(cardHeading, form)
   if (current.error) card.append(feedback('error', current.error))
-  card.append(element('p', 'data-native-privacy', '✓  Fuente aislada por usuario y conservada en memoria del backend hasta usar Limpiar. Si el backend se reinicia, tendrás que volver a cargar el archivo.'))
+  card.append(element('p', 'data-native-privacy', 'La fuente es temporal y privada. Se libera al limpiarla, por inactividad o si el servidor se reinicia.'))
+  renderSources(card, container, current)
   container.append(card)
 }
 
@@ -350,7 +418,7 @@ function renderPreview(container) {
   }
   card.append(mapping)
   card.append(renderColumnMapping(container, dataset))
-  card.append(feedback('info', 'La fuente procesada permanece disponible al cambiar entre módulos hasta usar Limpiar en Datos Lineal. Se conserva en memoria del backend y se pierde si este se reinicia.'))
+  card.append(feedback('info', 'Puedes cambiar de módulo sin volver a cargar la fuente. Exporta tus cambios antes de reemplazarla o limpiarla.'))
   const projectedActions = element('div', 'data-native-actions')
   projectedActions.append(button(current.busy ? 'Validando…' : 'Enviar a Proyectado', 'data-native-button', () => { void sendToProjected(container) }, { disabled: current.busy || current.hydrating }))
   card.append(projectedActions)
@@ -424,7 +492,10 @@ async function restoreActiveDataset(container, accessToken, source) {
       total_pages: Math.ceil(result.rows / PAGE_SIZE),
     }
   } catch (error) {
-    if (state === current) current.error = error instanceof Error ? error.message : 'No se pudo recuperar la fuente temporal.'
+    if (state === current) {
+      current.error = error instanceof Error ? error.message : 'No se pudo recuperar la fuente temporal.'
+      if (error.status === 404) clearActiveDataset(source.dataset_id)
+    }
   } finally {
     if (state === current) {
       current.hydrating = false
@@ -442,7 +513,7 @@ export function renderDataLineal(container, accessToken) {
       }
     }
   })
-  if (state.accessToken && state.accessToken !== accessToken) {
+  if (state.companyId !== getActiveCompanyId() || (state.accessToken && state.accessToken !== accessToken)) {
     state.queryController?.abort()
     window.clearTimeout(state.queryTimer)
     state = emptyState()

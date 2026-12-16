@@ -13,6 +13,7 @@ import {
   subscribeAuth,
   updatePassword,
 } from '../services/auth.js'
+import { setDatasetOwner } from '../services/active-dataset.js'
 import { getApiHealth } from '../services/api-client.js'
 import {
   loadAppearanceForUser,
@@ -270,6 +271,7 @@ observeNavigation(() => {
 })
 subscribeAuth((nextState) => {
   authState = nextState
+  setDatasetOwner(nextState.session?.user?.id ?? '')
   render()
 })
 

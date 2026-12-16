@@ -3,6 +3,8 @@ export const singleton = 'arex-singleton'
 const names = [
   'SUPABASE_URL', 'SUPABASE_ANON_KEY',
   'AREX_DB_ENDPOINT_ALLOWLIST',
+  'AREX_DATA_CACHE_MIB', 'AREX_DATASET_MIB', 'AREX_DATASETS_TOTAL',
+  'AREX_DATASETS_PER_USER', 'AREX_DATA_IDLE_MINUTES',
   'AREX_OPENAI_TRANSCRIPTION_MODEL', 'AREX_OPENAI_MODEL', 'AREX_GEMINI_MODEL',
   'AREX_CLAUDE_MODEL', 'AREX_CONCURRENCY', 'OPENBLAS_NUM_THREADS',
   'OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS',
@@ -10,11 +12,14 @@ const names = [
 
 export function environment(env) {
   // Dashboard bindings may be JSON numbers. Container environment values must be strings.
-  if (Number.isSafeInteger(env.AREX_CONCURRENCY) && env.AREX_CONCURRENCY > 0) {
-    env = { ...env, AREX_CONCURRENCY: String(env.AREX_CONCURRENCY) }
+  const result = {}
+  for (const name of names) {
+    const value = env[name]
+    if (typeof value === 'string' && value) result[name] = value
+    if ((name === 'AREX_CONCURRENCY' || name.startsWith('AREX_DATA')) &&
+        Number.isSafeInteger(value) && value > 0) result[name] = String(value)
   }
-  return Object.fromEntries(names.filter(k => typeof env[k] === 'string' && env[k])
-    .map(k => [k, env[k]]))
+  return result
 }
 
 export async function proxy(request, env) {

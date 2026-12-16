@@ -5,6 +5,8 @@ import test from 'node:test'
 
 const panel = {
   AREX_CONCURRENCY: '23',
+  AREX_DATA_CACHE_MIB: '512',
+  AREX_DATA_IDLE_MINUTES: '20',
   SUPABASE_URL: 'https://example.invalid',
   SUPABASE_ANON_KEY: 'sb_publishable_' + 'test',
 }
@@ -38,7 +40,7 @@ test('Worker starts Docker with Supabase settings and no global provider keys', 
         return { fetch: async () => new Response('ok') }
       },
     }
-    const env = { ...panel, AREX_CONCURRENCY: 23, GEMINI_API_KEY: 'excluded', GOOGLE_API_KEY: 'excluded',
+    const env = { ...panel, AREX_CONCURRENCY: 23, AREX_DATA_CACHE_MIB: 512, GEMINI_API_KEY: 'excluded', GOOGLE_API_KEY: 'excluded',
       ANTHROPIC_API_KEY: 'excluded', OPENAI_API_KEY: 'excluded', SUPABASE_SERVICE_ROLE_KEY: 'excluded' }
     await ArexContainer.prototype.ready.call({env}, container)
     assert.deepEqual(options.env, panel)
