@@ -2,7 +2,7 @@ export const singleton = 'arex-singleton'
 
 const names = [
   'SUPABASE_URL', 'SUPABASE_ANON_KEY',
-  'AREX_DB_ENDPOINT_ALLOWLIST',
+  'AREX_DB_ENDPOINT_ALLOWLIST', 'AREX_AGENT_DATABASE_URL', 'AREX_AGENT_REQUIRE_DATABASE',
   'AREX_DATA_USER_MIB', 'AREX_DATA_COMPANY_MIB', 'AREX_DATA_CACHE_MIB', 'AREX_DATASET_MIB', 'AREX_DATASETS_TOTAL',
   'AREX_DATASETS_PER_USER', 'AREX_DATA_IDLE_MINUTES',
   'AREX_OPENAI_TRANSCRIPTION_MODEL', 'AREX_OPENAI_MODEL', 'AREX_GEMINI_MODEL',
@@ -22,6 +22,30 @@ export function environment(env) {
   return result
 }
 
+export function replicaNames(env) {
+  const count = Number(env.AREX_REPLICAS ?? 1)
+  if (!Number.isInteger(count) || count < 1 || count > 16 || (count > 1 && !env.AREX_AGENT_DATABASE_URL?.trim())) {
+    throw new Error('Configuración de réplicas inválida')
+  }
+  return Array.from({length: count}, (_, index) => index ? 'arex-replica-' + index : singleton)
+}
+
+// Solo afinidad de transporte. Cada solicitud sigue autenticándose en FastAPI con Supabase.
+export async function routeReplica(request, env) {
+  const names = replicaNames(env)
+  if (names.length === 1) return singleton
+  const header = request.headers.get('authorization') ?? ''
+  const token = /^Bearer [\w-]+\.([\w-]{1,16384})\.[\w-]+$/i.exec(header)
+  if (!token) return singleton
+  let subject
+  try {
+    subject = JSON.parse(atob(token[1].replaceAll('-', '+').replaceAll('_', '/'))).sub
+  } catch { return singleton }
+  if (typeof subject !== 'string' || !/^[a-f0-9-]{36}$/i.test(subject)) return singleton
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(subject.toLowerCase()))
+  return names[new DataView(digest).getUint32(0) % names.length]
+}
+
 export async function proxy(request, env) {
   const start = Date.now()
   let response
@@ -31,7 +55,7 @@ export async function proxy(request, env) {
       request = new Request(request)
       request.headers.delete('cf-container-target-port')
     }
-    const instance = env.AREX.getByName(singleton)
+    const instance = env.AREX.getByName(await routeReplica(request, env))
     const upstream = await instance.fetch(request)
     response = new Response(upstream.body, upstream)
   } catch {

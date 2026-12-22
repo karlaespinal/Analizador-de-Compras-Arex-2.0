@@ -41,7 +41,7 @@ def conversation(monkeypatch):
     def run(handler):
         transport = httpx.MockTransport(handler)
         options = types.HttpOptions(client_args={"transport": transport})
-        monkeypatch.setattr(genai, "Client", lambda **kwargs: original(**kwargs, http_options=options))
+        monkeypatch.setattr(genai, "Client", lambda **kwargs: original(**{**kwargs, "http_options": options}))
         return list(stream_arex_response_with_tools(
             "¿Qué stock tienen?", [{"role": "user", "content": "Busca A y B"},
                                     {"role": "assistant", "content": "Encontrados"}],
@@ -95,7 +95,8 @@ def test_recovers_without_replaying_read(conversation, fail_after_read):
 
     events = run(handle)
     assert len(requests) == 3
-    assert events[0]["text"] == "A tiene 2 y B tiene 5."
+    assert [e["tool"]["state"] for e in events if "tool" in e] == ["running", "completed"]
+    assert [e["text"] for e in events if "text" in e] == ["A tiene 2 y B tiene 5."]
     assert len([e for e in events if e["type"] == "ui"]) == 1
 
 

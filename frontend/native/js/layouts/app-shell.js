@@ -1,6 +1,7 @@
-import { renderNativeModule } from '../modules/module-registry.js?v=20261214-arex-chat'
+import { renderNativeModule } from '../modules/module-registry.js?v=20261220-phase6-mdm'
 import { renderArexPage } from '../modules/arex-page.js'
 import { renderArexChat } from '../modules/arex-chat.js?v=20261215-arex-voice'
+import { getActiveCompany } from '../services/company-context.js'
 
 function element(tagName, className = '', text = '') {
   const node = document.createElement(tagName)
@@ -18,6 +19,7 @@ function readSidebarVisibility() {
 const navigationGroups = [
   { label: 'Principal', items: [
     ['dashboard', 'Dashboard', 'Resumen ejecutivo de compras e inventario.'],
+    ['consolidacion-datos', 'Consolidación de Datos', 'Ingesta y perfilado inicial de fuentes empresariales.'],
     ['datos-lineal', 'Datos lineal', 'Carga y exploración del conjunto de datos.'],
     ['tablas-relacionadas', 'Tablas relacionadas', 'Relaciones, navegación y vistas de datos SQL.'],
     ['en-vivo', 'En vivo', 'Seguimiento de señales comerciales.'],
@@ -81,7 +83,7 @@ function renderPageContent(route, apiStatus, accessToken) {
   return content
 }
 
-export function renderAppShell(root, { route, user, accessToken, apiStatus, theme, notice, onNavigate, onToggleTheme, onSignOut }) {
+export function renderAppShell(root, { route, user, accessToken, apiStatus, theme, notice, companyContext, onNavigate, onToggleTheme, onSignOut }) {
   const shell = element('div', 'app-shell')
   const sidebar = element('aside', 'sidebar')
   const brand = element('div', 'brand-lockup')
@@ -108,7 +110,15 @@ export function renderAppShell(root, { route, user, accessToken, apiStatus, them
   const workspace = element('div', 'workspace-chip')
   workspace.append(element('span', 'workspace-avatar', user.email?.slice(0, 1).toUpperCase() || 'A'))
   const account = element('span', 'workspace-copy')
-  account.append(element('strong', '', 'Cuenta autenticada'), element('small', '', 'Empresa activa: pendiente'))
+  const activeCompany = getActiveCompany()
+  const activeRole = activeCompany?.role_name || companyContext?.globalRole?.nombre || ''
+  account.append(
+    element('strong', '', 'Cuenta autenticada'),
+    element('small', '', companyContext?.loading ? 'Cargando contexto empresarial…'
+      : activeCompany ? `Empresa activa: ${activeCompany.nombre_comercial || activeCompany.nombre}`
+        : companyContext?.error ? 'Contexto empresarial no disponible' : 'Sin empresa activa'),
+  )
+  if (activeRole) account.append(element('small', '', `Rol: ${activeRole}`))
   workspace.append(account)
 
   const nav = element('nav', 'primary-nav')

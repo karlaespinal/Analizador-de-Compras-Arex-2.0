@@ -31,7 +31,7 @@ def propose(ctx, args):
         before = sources(ctx, {})["sources"]
         return save(ctx.owner, ctx.company, "integration", ctx.integration_id, session.version, request,
                     [dict(op="join", **args)], diagnostics[-1]["filas_estimadas"], before, diagnostics,
-                    ["Estimación por unión respecto a la principal. Reemplaza el resultado temporal sin deshacer."])
+                    ["Estimación por unión respecto a la principal. Reemplaza el resultado temporal sin deshacer."], ctx=ctx)
 
 
 def commit(p):

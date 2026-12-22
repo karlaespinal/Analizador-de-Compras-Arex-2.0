@@ -5,6 +5,7 @@ from .selection import mask_for, resolve_filters
 
 SUGGESTED = "Sugerido de compra"
 ADJUSTED = "Cantidad ajustada"
+MANUAL = "Cantidad manual"
 REASON = "Motivo del ajuste"
 DELTA = "Diferencia de compra"
 
@@ -115,14 +116,6 @@ def _prepare_operations(dataframe: pd.DataFrame, operations: list[dict]) -> tupl
     return updated, summaries, changed_rows
 
 
-
-def _from_source(ctx, result):
-    from core.proyectado import calcular_proyectado
-    from .planning import original_context
-    source = original_context(ctx, result).dataset()
-    return calcular_proyectado(source.dataframe.copy(), result.mapping, result.config)
-
-
 def transform(df, operations, ctx, result=None):
     if not isinstance(operations, list) or not 1 <= len(operations) <= 10:
         raise ValueError("Plan no válido.")
@@ -130,7 +123,7 @@ def transform(df, operations, ctx, result=None):
     frame = original.copy()
     touched = set()
     summaries = []
-    reserved = {ADJUSTED, DELTA, REASON}
+    reserved = {MANUAL, ADJUSTED, DELTA, REASON}
     for raw in operations:
         op = dict(raw)
         kind = op.pop("op")
@@ -143,50 +136,33 @@ def transform(df, operations, ctx, result=None):
             key = op.pop("key", "Código")
             if key not in frame or column is not None:
                 raise ValueError("Indica una clave existente.")
-            if result:
-                if key != "Código" or set(op) != {"code"}:
-                    raise ValueError("Indica solo el código de origen.")
-                source = _from_source(ctx, result)
-                found = source[source[key].eq(op["code"])]
-                if len(found) != 1:
-                    raise ValueError("Código ausente o ambiguo en la fuente.")
-                row = found.iloc[0].to_dict()
-            else:
-                row = op.get("values")
-                if set(op) != {"values"} or not isinstance(row, dict) or set(row) != set(frame.columns):
-                    missing = sorted(set(frame.columns) - set(row or {})) if isinstance(row, dict) else list(frame.columns)
-                    raise ValueError("Revisa los campos. Faltan " + ", ".join(map(str, missing[:10])))
-            if not result and not all(_is_json_scalar(v) and not (isinstance(v, str) and v.startswith("="))
+            row = op.get("values")
+            if set(op) != {"values"} or not isinstance(row, dict) or set(row) != set(frame.columns):
+                missing = sorted(set(frame.columns) - set(row or {})) if isinstance(row, dict) else list(frame.columns)
+                raise ValueError("Revisa los campos. Faltan " + ", ".join(map(str, missing[:10])))
+            if not all(_is_json_scalar(v) and not (isinstance(v, str) and v.startswith("="))
                        for v in row.values()):
                 raise ValueError("Valores inválidos.")
-            if not result:
-                from backend.services.data_editor import _typed_value
-                row = {k: _typed_value(frame[k], v) if v is not None and not pd.api.types.is_object_dtype(frame[k]) else v
-                       for k, v in row.items()}
+            from backend.services.data_editor import _typed_value
+            row = {k: _typed_value(frame[k], v) if v is not None and not pd.api.types.is_object_dtype(frame[k]) else v
+                   for k, v in row.items()}
             if pd.isna(row[key]) or not str(row[key]).strip() or frame[key].astype(str).str.strip().eq(str(row[key]).strip()).any():
                 raise ValueError("Clave vacía o duplicada.")
             frame = pd.concat([frame, pd.DataFrame([row])], ignore_index=True)
             mask = pd.Series(frame.index == len(frame)-1)
         elif kind == "recalculate_rows":
-            if column or op or not result:
-                raise ValueError("Solo se recalcula el resultado de compra completo.")
-            fresh = _from_source(ctx, result)
-            if not fresh["Código"].is_unique or not frame["Código"].is_unique:
-                raise ValueError("Códigos ambiguos.")
-            fresh = fresh.set_index("Código", drop=False).loc[frame["Código"]].reset_index(drop=True)
-            frame[list(result.calculated_columns)] = fresh[list(result.calculated_columns)]
-            mask = pd.Series(True, index=frame.index)
+            raise ValueError("Solo se recalculan los indicadores en Proyectado.")
         elif kind in {"add_value_column", "add_formula_column"}:
             if column in reserved:
                 raise ValueError("Nombre reservado.")
             frame, _, mask = _prepare_operations(frame, [raw])
         else:
-            if result and kind != "delete_rows" and column == "Código":
+            if result and kind not in {"delete_rows", "update_row"} and column == "Código":
                 raise ValueError("No se puede modificar la clave del resultado.")
             if kind != "delete_rows" and column not in frame:
                 raise ValueError("Columna desconocida.")
             if result and (column in reserved or (column in result.calculated_columns and column != SUGGESTED)):
-                raise ValueError("Modifica la fuente y recalcula para conservar las reglas de compra.")
+                raise ValueError("Edita los insumos del detalle para recalcular este indicador.")
             filters = op.pop("filters", [])
             if not isinstance(filters, list) or len(filters) > 12:
                 raise ValueError("Filtros inválidos.")
@@ -194,9 +170,10 @@ def transform(df, operations, ctx, result=None):
             if not isinstance(previous, bool):
                 raise ValueError("Selección inválida.")
             current_view = op.pop("current_view", False)
+            selected_rows = op.pop("selected_rows", False)
             filters = resolve_filters(ctx, "proyectado" if result else "datos",
-                                      dict(previous=previous, current_view=current_view, filters=filters))
-            if previous or current_view:
+                                      dict(previous=previous, selected_rows=selected_rows, current_view=current_view, filters=filters))
+            if previous or current_view or selected_rows:
                 raw = {**raw, "resolved_filters": filters}
             if "where_column" in op:
                 if "where_value" not in op:
@@ -252,6 +229,9 @@ def transform(df, operations, ctx, result=None):
                         raise ValueError("Cantidad o motivo inválido.")
                     if np.any(value < 0):
                         raise ValueError("Cantidad negativa.")
+                    if MANUAL not in frame:
+                        frame[MANUAL] = np.nan
+                    frame.loc[mask, MANUAL] = value
                     if result.config:
                         from core.proyectado import ajustar_lote_pedido
                         selected = frame.loc[mask]

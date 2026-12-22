@@ -31,3 +31,21 @@ def test_api_docs_remain_available_with_frontend_mount() -> None:
     response = TestClient(public_app).get("/docs")
 
     assert response.status_code == 200
+
+
+def test_company_routes_are_registered_on_public_application() -> None:
+    client = TestClient(public_app)
+    response = client.get("/openapi.json")
+
+    assert response.status_code == 200
+    paths = response.json()["paths"]
+    assert {"get"} <= paths["/api/v1/companies/context"].keys()
+    assert {"get", "post", "patch"} <= paths["/api/v1/companies/{company_id}/members"].keys()
+    assert "/api/v1/api/v1/companies/context" not in paths
+
+    context = client.get("/api/v1/companies/context")
+    members = client.get("/api/v1/companies/00000000-0000-4000-8000-000000000001/members")
+    missing = client.get("/api/v1/companies/not-a-real-route")
+    assert context.status_code == 401
+    assert members.status_code == 401
+    assert missing.status_code == 404

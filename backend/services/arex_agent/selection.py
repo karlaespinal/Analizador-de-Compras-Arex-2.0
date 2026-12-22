@@ -12,6 +12,16 @@ _lock = Lock()
 def mask_for(df, filters):
     mask = pd.Series(True, index=df.index)
     for raw in filters:
+        if "selected_codes" in raw:
+            codes = raw["selected_codes"]
+            if "Código" not in df or not codes or len(set(codes)) != len(codes):
+                raise ValueError("Selección de artículos inválida.")
+            column = df["Código"].astype("string")
+            chosen = column.isin(codes)
+            if chosen.sum() != len(codes) or column[chosen].duplicated().any():
+                raise ValueError("La selección contiene códigos ausentes o ambiguos.")
+            mask &= chosen
+            continue
         if "projection_view" in raw:
             from backend.services.projected_sessions import matching_positions
             view = raw["projection_view"]
@@ -20,6 +30,8 @@ def mask_for(df, filters):
             mask &= df.index.isin(df.index[positions])
             continue
         f = Filter.model_validate(raw)
+        if f.column == "Cantidad final de compra" and "Sugerido de compra" in df:
+            f.column = "Cantidad ajustada" if "Cantidad ajustada" in df else "Sugerido de compra"
         if f.column not in df:
             raise ValueError("Columna inexistente.")
         col = df[f.column]
@@ -41,6 +53,10 @@ def mask_for(df, filters):
 
 def resolve_filters(ctx, source, args):
     filters = args.get("filters", [])
+    if args.get("selected_rows"):
+        if source != "proyectado" or ctx.section != "proyectado" or not ctx.selected:
+            raise ValueError("Selecciona artículos en la tabla de Proyectado.")
+        filters = [{"selected_codes": list(ctx.selected)}, *filters]
     if args.get("previous"):
         filters = selection(ctx, source) + filters
     if args.get("current_view"):

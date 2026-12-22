@@ -1,6 +1,30 @@
 import { getActiveCompanyId } from './active-company.js'
 import { config } from '../core/config.js'
 
+const scopedRequests = new Set()
+const responseScopes = new WeakMap()
+
+function releaseScope(scope) {
+  if (!scope) return
+  scopedRequests.delete(scope)
+  if (scope.parentSignal && scope.abortParent) {
+    scope.parentSignal.removeEventListener('abort', scope.abortParent)
+  }
+}
+
+function releaseResponse(response) {
+  releaseScope(response && responseScopes.get(response))
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('arex:active-company-changed', (event) => {
+    const nextCompany = event.detail?.companyId ?? null
+    for (const scope of scopedRequests) {
+      if (scope.companyId !== nextCompany) scope.controller.abort()
+    }
+  })
+}
+
 function apiUrl(path) {
   if (!path.startsWith('/')) throw new Error('Las rutas de API deben ser absolutas al origen del backend.')
   return `${config.apiBaseUrl}${path}`
@@ -29,22 +53,41 @@ function makeHeaders(token, headers, hasJsonBody, company = getActiveCompanyId()
 
 async function fetchResponse(path, { method = 'GET', token, body, headers, signal, companyId } = {}) {
   const hasBody = body !== undefined
-  const response = await fetch(apiUrl(path), {
-    method,
-    headers: makeHeaders(token, headers, hasBody && !(body instanceof FormData), companyId),
-    body: hasBody ? (body instanceof FormData ? body : JSON.stringify(body)) : undefined,
-    credentials: 'omit',
-    signal,
-  })
-  if (!response.ok) throw await responseError(response)
-  return response
+  const selectedCompany = companyId === undefined ? getActiveCompanyId() : companyId
+  const controller = new AbortController()
+  const scope = token && selectedCompany ? { companyId: selectedCompany, controller, parentSignal: signal } : null
+  if (scope) {
+    scope.abortParent = () => controller.abort()
+    if (signal?.aborted) controller.abort()
+    else signal?.addEventListener('abort', scope.abortParent, { once: true })
+    scopedRequests.add(scope)
+  }
+  try {
+    const response = await fetch(apiUrl(path), {
+      method,
+      headers: makeHeaders(token, headers, hasBody && !(body instanceof FormData), selectedCompany),
+      body: hasBody ? (body instanceof FormData ? body : JSON.stringify(body)) : undefined,
+      credentials: 'omit',
+      signal: controller.signal,
+    })
+    if (scope) responseScopes.set(response, scope)
+    if (!response.ok) throw await responseError(response)
+    return response
+  } catch (error) {
+    releaseScope(scope)
+    throw error
+  }
 }
 
 export async function requestApi(path, options = {}) {
   const response = await fetchResponse(path, options)
-  if (response.status === 204) return null
-  const contentType = response.headers.get('content-type') ?? ''
-  return contentType.includes('application/json') ? response.json() : response.blob()
+  try {
+    if (response.status === 204) return null
+    const contentType = response.headers.get('content-type') ?? ''
+    return contentType.includes('application/json') ? await response.json() : await response.blob()
+  } finally {
+    releaseResponse(response)
+  }
 }
 
 export function uploadFile(path, file, fields = {}, token, signal) {
@@ -58,19 +101,23 @@ export function uploadFile(path, file, fields = {}, token, signal) {
 
 export async function downloadFile(path, { method = 'POST', body, token, filename = 'arex-export', signal, revokeDelay = 1000 } = {}) {
   const response = await fetchResponse(path, { method, body, token, signal })
-  const blob = await response.blob()
-  const disposition = response.headers.get('content-disposition') ?? ''
-  const serverName = disposition.match(/filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i)
-  const safeName = decodeURIComponent(serverName?.[1] ?? serverName?.[2] ?? filename).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
-  const objectUrl = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = objectUrl
-  link.download = safeName
-  link.hidden = true
-  document.body.append(link)
-  link.click()
-  link.remove()
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), revokeDelay)
+  try {
+    const blob = await response.blob()
+    const disposition = response.headers.get('content-disposition') ?? ''
+    const serverName = disposition.match(/filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i)
+    const safeName = decodeURIComponent(serverName?.[1] ?? serverName?.[2] ?? filename).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+    const objectUrl = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = objectUrl
+    link.download = safeName
+    link.hidden = true
+    document.body.append(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), revokeDelay)
+  } finally {
+    releaseResponse(response)
+  }
 }
 
 export async function streamEvents(path, { body, token, signal, onEvent } = {}) {
@@ -81,7 +128,10 @@ export async function streamEvents(path, { body, token, signal, onEvent } = {}) 
     signal,
     headers: { Accept: 'text/event-stream' },
   })
-  if (!response.body) throw new Error('El navegador no pudo abrir el flujo SSE.')
+  if (!response.body) {
+    releaseResponse(response)
+    throw new Error('El navegador no pudo abrir el flujo SSE.')
+  }
 
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
@@ -115,6 +165,7 @@ export async function streamEvents(path, { body, token, signal, onEvent } = {}) 
     if (buffer.trim()) consume(buffer)
   } finally {
     reader.releaseLock()
+    releaseResponse(response)
   }
   if (!ended) throw new Error('El flujo SSE terminó antes de enviar el evento final.')
 }

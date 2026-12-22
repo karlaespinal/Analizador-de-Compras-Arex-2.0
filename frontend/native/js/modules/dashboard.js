@@ -1,7 +1,10 @@
+import { getActiveCompanyId } from '../services/active-company.js'
 import { bindAgent, unbindAgent, dashboardDestination } from '../services/agent.js'
 import { button, dataTable, element, feedback, field, selectInput, textInput } from '../core/dom.js'
 import { getDashboardDataset } from '../services/active-dataset.js'
 import { requestApi } from '../services/api-client.js'
+import { renderPredictive } from './predictive.js'
+import { createDashboardIntelligence } from './dashboard-intelligence.js'
 
 const dashboardTabs = [
   ['resumen', 'Resumen'], ['ventas', 'Ventas'], ['inventario', 'Inventario'],
@@ -56,10 +59,12 @@ function emptyState() {
   return {
     accessToken: '', activeTab: 'resumen', result: null, sourceKey: '', loading: false, error: '', generation: 0,
     granularity: 'Mensual', includeTransit: false, preferenceDataset: '', forecast: emptyForecastState(),
+    sourceMode: 'traditional',
   }
 }
 
 let state = emptyState()
+let publishedDashboard = null
 
 function savePreferences(datasetId) {
   if (!datasetId) return
@@ -251,8 +256,22 @@ function renderLine(data, title) {
   return wrapper
 }
 
+function focusRequestedChart(node, key) {
+  if (state.focusChart !== key) return
+  const current = state
+  requestAnimationFrame(() => {
+    if (state !== current || !node.isConnected || state.focusChart !== key) return
+    state.focusChart = null
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    node.scrollIntoView({ block: 'center', behavior: reduce ? 'instant' : 'smooth' })
+    node.classList.add('dashboard-agent-focus')
+    window.setTimeout(() => node.classList.remove('dashboard-agent-focus'), 3500)
+  })
+}
+
 function renderChart(key, chart) {
   const card = element('article', 'data-native-card dashboard-native-chart-card')
+  focusRequestedChart(card, key)
   const heading = element('div', 'dashboard-native-chart-heading')
   const title = chart.title ?? key
   const titleContent = element('div')
@@ -571,6 +590,7 @@ function renderForecastChart(result) {
   })
 
   points.forEach((point, index) => {
+    if (points.length > 10 && index % Math.ceil(points.length / 8) && index !== points.length - 1) return
     const isEstimate = index >= historical.length
     const text = svgNode('text', {
       x: xPosition(index), y: isEstimate ? 326 : 338,
@@ -910,6 +930,7 @@ function renderForecasting(panel) {
   if (forecast.loading) section.append(feedback('info', 'Evaluando modelos con validación temporal…'))
   if (forecast.result) section.append(renderForecastResult(forecast.result, forecast, container))
   panel.append(section)
+  if (forecast.result) focusRequestedChart(section.lastElementChild, '@forecast')
 }
 
 function renderTable(title, records) {
@@ -1008,13 +1029,64 @@ function render(container) {
   const header = element('header', 'data-native-heading dashboard-native-heading')
   const titleRow = element('div', 'dashboard-native-title-row')
   titleRow.append(element('h1', '', 'Centro de análisis'))
-  if (state.source) {
+  if (state.source && state.sourceMode === 'traditional') {
     titleRow.append(button(state.loading ? 'Actualizando…' : 'Actualizar análisis', 'data-native-button data-native-button--outline', () => { void refreshAnalysis(container, getDashboardDataset()) }, { disabled: state.loading }))
   }
   header.append(titleRow, element('p', '', 'Transformamos tus datos en conocimiento estratégico para impulsar mejores decisiones.'))
   container.append(header)
-  if (Object.keys(state.agentFilters ?? {}).length) {
-    container.append(button('Quitar filtros · ' + JSON.stringify(state.agentFilters), 'data-native-button', () => {
+  const sourceMode = selectInput('dashboard-source-mode', [
+    { value: 'traditional', label: 'Dataset de Datos Lineal / Excel' },
+    { value: 'published', label: 'Modelo empresarial publicado' },
+    { value: 'predictive', label: 'Forecasting · modelo publicado' },
+  ], state.sourceMode ?? 'traditional')
+  sourceMode.setAttribute('aria-label', 'Origen del análisis')
+  sourceMode.addEventListener('change', () => {
+    state.sourceMode = sourceMode.value
+    if (state.sourceMode === 'traditional') {
+      publishedDashboard?.dispose()
+      publishedDashboard = null
+      render(container)
+      void refreshAnalysis(container, getDashboardDataset())
+    } else {
+      state.generation += 1
+      state.loading = false
+      state.sourceKey = ''
+      state.result = null
+      state.error = ''
+      render(container)
+    }
+  })
+  container.append(field('Origen del análisis', sourceMode, 'dashboard-native-source-mode'))
+  if (state.sourceMode === 'predictive') {
+    publishedDashboard?.dispose()
+    publishedDashboard = null
+    renderPredictive(container, state.accessToken, renderForecastChart)
+    return
+  }
+  if (state.sourceMode === 'published') {
+    const workspace = element('div', 'dashboard-intelligence-host')
+    container.append(workspace)
+    if (!publishedDashboard || publishedDashboard.isDisposed()) publishedDashboard = createDashboardIntelligence(state.accessToken)
+    publishedDashboard.render(workspace)
+    return
+  }
+  if (publishedDashboard) {
+    publishedDashboard.dispose()
+    publishedDashboard = null
+  }
+  if (state.salesMonths || Object.keys(state.agentFilters ?? {}).length) {
+    if (state.salesMonths) container.append(button('Series de ventas · últimos ' + state.salesMonths + ' meses ×', 'data-native-button', () => {
+      state.salesMonths = null
+      void refreshAnalysis(container, getDashboardDataset())
+    }))
+    for (const [column, value] of Object.entries(state.agentFilters)) {
+      container.append(button(column + ' · ' + value + ' ×', 'data-native-button', () => {
+        delete state.agentFilters[column]
+        void refreshAnalysis(container, getDashboardDataset())
+      }))
+    }
+    container.append(button('Quitar filtros', 'data-native-button', () => {
+      state.salesMonths = null
       state.agentFilters = {}
       void refreshAnalysis(container, getDashboardDataset())
     }))
@@ -1084,7 +1156,7 @@ async function refreshAnalysis(container, source) {
         dataset_id: source.dataset_id,
         mapping: source.mapping ?? {},
         granularity: current.granularity,
-        include_transit: current.includeTransit, filters: current.agentFilters ?? {},
+        include_transit: current.includeTransit, filters: current.agentFilters ?? {}, sales_months: current.salesMonths,
       },
     })
     if (state !== current || generation !== current.generation) return
@@ -1100,34 +1172,51 @@ async function refreshAnalysis(container, source) {
 }
 
 export function renderDashboard(container, accessToken) {
-  bindAgent('dashboard', () => ({ source: getDashboardDataset(), tab: state.activeTab, granularity: state.granularity, include_transit: state.includeTransit, filters: state.agentFilters ?? {}, selected: state.forecast.selected ? [state.forecast.selected.value] : [] }), {
+  bindAgent('dashboard', () => ({ source: getDashboardDataset(), tab: state.activeTab, granularity: state.granularity, include_transit: state.includeTransit, filters: state.agentFilters ?? {}, sales_months: state.salesMonths, selected: state.forecast.selected ? [state.forecast.selected.value] : [] }), {
     'dashboard-invalidated': () => {
       state.forecast = emptyForecastState()
-      void refreshAnalysis(container, getDashboardDataset())
+      if (state.sourceMode === 'traditional') void refreshAnalysis(container, getDashboardDataset())
     }
   })
-  if (state.accessToken && state.accessToken !== accessToken) state = emptyState()
+  if (state.accessToken && state.accessToken !== accessToken) {
+    publishedDashboard?.dispose()
+    publishedDashboard = null
+    state = emptyState()
+  }
   state.accessToken = accessToken
   const source = getDashboardDataset()
   const target = dashboardDestination()
+  if (target?.saved && target.saved.company === getActiveCompanyId()) {
+    publishedDashboard?.dispose()
+    state.sourceMode = 'published'
+    publishedDashboard = createDashboardIntelligence(accessToken, target.saved)
+  }
+  if (target?.forecast || target?.chart) state.sourceMode = 'traditional'
   if (target?.tab) state.activeTab = target.tab
+  if (target) state.focusChart = target.forecast ? '@forecast' : target.chart
   if (target?.filters || state.source?.dataset_id !== source?.dataset_id) {
+    state.salesMonths = target?.sales_months ?? null
     state.agentFilters = target?.filters ?? {}
     state.sourceKey = ''
     state.loading = false
   }
   if (state.preferenceDataset !== (source?.dataset_id ?? '')) restorePreferences(source?.dataset_id)
+  if (target?.filters && ['Diaria', 'Mensual', 'Anual'].includes(target.granularity)) {
+    state.granularity = target.granularity
+    state.includeTransit = target.include_transit === true
+  }
   const forecastSourceKey = source ? JSON.stringify([source.dataset_id, source.mapping ?? {}]) : ''
   if (state.forecast.sourceKey !== forecastSourceKey) {
     state.forecast = emptyForecastState()
     state.forecast.sourceKey = forecastSourceKey
   }
   if (target?.forecast) {
-    const { level, selection } = target.forecast
-    Object.assign(state.forecast, { level, query: selection, selected: { value: selection, label: selection }, result: null })
+    const { level, selection, result, method, horizon, window } = target.forecast
+    state.forecast = { ...emptyForecastState(), sourceKey: forecastSourceKey, level, query: selection,
+      selected: { value: selection, label: selection }, result, method, horizon, window }
   }
   const key = sourceKey(source)
-  if (key !== state.sourceKey) {
+  if (state.sourceMode === 'traditional' && key !== state.sourceKey) {
     void refreshAnalysis(container, source)
     return
   }
@@ -1136,6 +1225,8 @@ export function renderDashboard(container, accessToken) {
 
 export function disposeDashboard() {
   unbindAgent()
+  publishedDashboard?.dispose()
+  publishedDashboard = null
   state.generation += 1
   state = emptyState()
 }

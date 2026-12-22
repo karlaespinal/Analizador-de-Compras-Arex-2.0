@@ -148,6 +148,7 @@ def _build_analysis(
     mapping: dict[str, str | None],
     granularity: str,
     include_transit: bool,
+    sales_months: int | None = None,
 ) -> dict:
     columns = [str(column) for column in dataframe.columns]
     detected = detectar_mapeo(columns)
@@ -206,6 +207,8 @@ def _build_analysis(
         column for column in monthly_columns
         if pd.to_numeric(dataframe[column], errors="coerce").notna().any()
     ]
+    if sales_months:
+        monthly_columns = monthly_columns[-sales_months:]
     historical = _monthly_history(dataframe, monthly_columns)
     transactions = metricas.ventas_por_fecha(
         dataframe,
@@ -221,6 +224,15 @@ def _build_analysis(
             "Mensual",
         )
     )
+    if sales_months:
+        if monthly_transactions is not None and not monthly_transactions.empty:
+            since = monthly_transactions["Fecha"].max() - pd.DateOffset(months=sales_months - 1)
+            if granularity == "Anual":
+                raise ValueError("Usa la granularidad mensual o diaria para filtrar por meses.")
+            transactions = transactions.loc[transactions["Fecha"] >= since]
+            monthly_transactions = monthly_transactions.loc[monthly_transactions["Fecha"] >= since]
+        elif not historical:
+            raise ValueError("Falta un histórico mensual o ventas fechadas para aplicar ese período.")
     transaction_points: list[dict] = []
     transaction_truncated = 0
     if transactions is not None and not transactions.empty:
@@ -554,9 +566,10 @@ def _build_analysis(
 
 def filter_dashboard(dataframe, filters):
     for column, value in filters.items():
-        if column not in dataframe or len(value) > 256:
+        choices = value if isinstance(value, list) else [value]
+        if column not in dataframe or not 1 <= len(choices) <= 10 or any(len(v) > 256 for v in choices):
             raise ValueError("Filtro inválido.")
-        dataframe = dataframe.loc[dataframe[column].astype("string").eq(value)]
+        dataframe = dataframe.loc[dataframe[column].astype("string").isin(choices)]
     if filters and dataframe.empty:
         raise ValueError("Sin coincidencias para estos filtros.")
     return dataframe
@@ -586,7 +599,8 @@ def _analizar_sesion_dashboard(request: DashboardAnalysisRequest, owner_id: str,
         version,
         tuple(sorted(mapping.items())),
         request.granularity,
-        request.include_transit, tuple(sorted(request.filters.items())), chart_version,
+        request.include_transit, request.sales_months,
+        tuple(sorted((k, tuple(v) if isinstance(v, list) else v) for k, v in request.filters.items())), chart_version,
     )
     with _analysis_cache_lock:
         cached = _analysis_cache.get(cache_key)
@@ -602,7 +616,7 @@ def _analizar_sesion_dashboard(request: DashboardAnalysisRequest, owner_id: str,
         version,
         mapping,
         request.granularity,
-        request.include_transit,
+        request.include_transit, request.sales_months,
     )
     if charts:
         from backend.services.series import grouped_points

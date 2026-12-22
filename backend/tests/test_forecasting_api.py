@@ -53,7 +53,7 @@ def test_forecast_routes_require_authenticated_session() -> None:
 def test_arex_interpretation_reports_when_gemini_is_not_configured(monkeypatch) -> None:
     owner_id = "forecast-arex-unconfigured"
     app.dependency_overrides[get_current_user] = lambda: {"id": owner_id, "email": "forecast@example.com"}
-    monkeypatch.setattr("backend.api.routes.forecasting.get_gemini_api_key", lambda: "")
+    monkeypatch.setenv("GEMINI_API_KEY", "ignored-global")
     dataset_id = create_data_session(owner_id, "ventas.csv", _product_frame().iloc[[0]])
     try:
         response = TestClient(app).post(

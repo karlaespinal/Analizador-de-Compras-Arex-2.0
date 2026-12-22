@@ -12,10 +12,10 @@ from backend.schemas.data_editor import EditOperation
 from backend.services.dashboard import filter_dashboard
 from backend.services.arex import summarize_dataset
 from backend.services.projected_sessions import get_latest_projected_result
-from backend.services.arex_agent import analytics, integration, modules, sales, planning
+from backend.services.arex_agent import analytics, integration, modules, sales, planning, lineal
 from backend.services.arex_agent.context import Context
 from backend.services.arex_agent.orchestrator import public_frame
-from backend.services.arex_agent.registry import Args, Changes, Column, TOOLS, dispatch, register
+from backend.services.arex_agent.registry import Args, Changes, ProjectedChanges, Column, TOOLS, dispatch, register
 from backend.services.arex_agent.proposals import (
     propose_projected_changes, apply_projected_proposal, discard_projected_proposal,
     propose_editor, _pending,
@@ -26,14 +26,17 @@ _legacy = {
     'consultar_columna_dashboard': 'Calcula estadísticas y valores frecuentes de una columna exacta de la fuente completa del Dashboard.',
     'analizar_proyectado': 'Analiza los agregados de todas las filas y columnas del resultado seleccionado calculado en Proyectado.',
     'consultar_columna_proyectado': 'Calcula estadísticas y valores frecuentes de una columna exacta del resultado completo de Proyectado.',
-    'proponer_cambios_proyectado': 'Prepara una vista previa de operaciones add_value_column (columna constante), add_formula_column (columna calculada), set_value (asignación global o filtrada) y replace_value (reemplazo). Nunca aplica el cambio; el usuario debe confirmarlo en el chat.',
+    'proponer_cambios_proyectado': 'Propone cambios en Detalle de artículos sin tocar la fuente. Columnas: add_value_column, add_formula_column, update_formula, rename_column con new_name, delete_column, move_column con position desde 1, hide_column, show_column. Datos: update_row, update_rows, set_value, clear_value, replace_value, delete_rows filtrado, add_row con values o code para recuperar. Recalcula indicadores y fórmulas al confirmar.',
 }
 
 
 def analyze_projected(owner_id: str, company_id: str | None, result=None) -> dict:
     result = result or get_latest_projected_result(owner_id, company_id)
-    frame = public_frame(result.dataframe)
+    frame = public_frame(result.detail.visible(result.dataframe))
     stats = summarize_dataset(frame)
+    if result.config:
+        from backend.services.projected import projected_summary
+        stats["summary"] = projected_summary(result.dataframe, result.config)
     stats.update({
         "partial": result.more_rows_available,
         "source": result.source,
@@ -91,7 +94,7 @@ def _legacy_handler(name, ctx, args):
             raise ValueError("Indica el nombre exacto de la columna.")
         result = ctx.projected()
         return {"source": result.source, "column": args["columna"],
-                "statistics": _column_stats(public_frame(result.dataframe), args["columna"])}
+                "statistics": _column_stats(public_frame(result.detail.visible(result.dataframe)), args["columna"])}
     if name == "proponer_cambios_proyectado":
         if set(args) != {"operaciones"}:
             raise ValueError("La propuesta contiene argumentos no permitidos.")
@@ -100,9 +103,9 @@ def _legacy_handler(name, ctx, args):
 
 
 for name, description in _legacy.items():
-    module = name.split("_")[-1]
+    module = "projected" if name.endswith("_proyectado") else name.split("_")[-1]
     change = name.startswith("proponer")
-    register(name, description, module, Changes if change else Column if "columna" in name else Args,
+    register(name, description, module, ProjectedChanges if change else Column if "columna" in name else Args,
              partial(_legacy_handler, name), "WRITE" if change else "READ", change,
              "arex:projected-updated" if change else "")
 
@@ -116,7 +119,11 @@ register("transformar_datos", "Usa el editor con operation y parameters. Ejemplo
 register("editar_datos", "Propone filas y columnas sobre Datos Lineal. add_row requiere key y values con cada campo.", "data", Changes, propose_editor, "WRITE", True, "arex:dataset-updated")
 
 register("ranking_ventas", "Suma unidades de todo el histórico por marca y por código. Devuelve ambos rankings independientes. Admite filtrar una marca concreta.", "projected", sales.Ranking, sales.ranking)
+from backend.services.arex_agent import business, intelligence
+business.install()
+intelligence.install()
 analytics.install()
+lineal.install()
 modules.install()
 planning.install()
 integration.install()

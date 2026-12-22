@@ -41,7 +41,17 @@ class Plan:
         if key in self.steps or len(self.steps) >= 12 or monotonic() > self.deadline or self.pending:
             raise ValueError("Límite del plan alcanzado.")
         self.steps.add(key)
+        if name not in TOOLS:
+            return dispatch(self.context, name, args)
+        if TOOLS[name].module == "business" and sum(TOOLS[t].module == "business" for t, _ in self.steps) > 5:
+            raise ValueError("Límite de consultas publicadas.")
         result = _json_safe(dispatch(self.context, name, args))
+        if TOOLS[name].module == "business":
+            local = result.pop("local", {})
+            card = safe({**result, **local})
+            if len(json.dumps(card, ensure_ascii=False)) > 48000:
+                raise ValueError("Acota los resultados.")
+            self.events.append({"type": "ui", "ui": {"type": "business", "data": card}})
         if TOOLS[name].confirmation:
             self.pending = True
             self.events.append({"type": "action", "action": result})

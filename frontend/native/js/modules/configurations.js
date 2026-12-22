@@ -1,6 +1,7 @@
 import { button, element, feedback, field, selectInput, textInput } from '../core/dom.js'
 import { getActiveDataset } from '../services/active-dataset.js'
 import { getActiveCompanyId, setActiveCompanyId } from '../services/active-company.js'
+import { getCompanyContext, loadCompanyContext } from '../services/company-context.js'
 import { requestApi } from '../services/api-client.js'
 import {
   APPEARANCE_FONTS,
@@ -55,6 +56,49 @@ function emptyState() {
 }
 
 let state = emptyState()
+let arexProviderConfigToken = ''
+let arexProviderConfig = null
+let arexProviderConfigRequest = null
+let arexProviderConfigRevision = 0
+
+function loadArexProviderConfig(token, refresh = false) {
+  if (token !== arexProviderConfigToken) {
+    arexProviderConfigToken = token
+    arexProviderConfig = null
+    arexProviderConfigRequest = null
+    arexProviderConfigRevision += 1
+  }
+  if (refresh) {
+    arexProviderConfig = null
+    arexProviderConfigRequest = null
+    arexProviderConfigRevision += 1
+  }
+  if (arexProviderConfig) return Promise.resolve(arexProviderConfig)
+  if (arexProviderConfigRequest) return arexProviderConfigRequest
+
+  const revision = arexProviderConfigRevision
+  const request = requestApi('/api/v1/arex/configuration', { token })
+    .then((config) => {
+      if (revision === arexProviderConfigRevision) {
+        arexProviderConfig = config
+        arexProviderConfigRequest = null
+      }
+      return config
+    })
+    .catch((error) => {
+      if (revision === arexProviderConfigRevision) arexProviderConfigRequest = null
+      throw error
+    })
+  arexProviderConfigRequest = request
+  return request
+}
+
+function cacheArexProviderConfig(token, config) {
+  arexProviderConfigToken = token
+  arexProviderConfigRevision += 1
+  arexProviderConfig = config
+  arexProviderConfigRequest = null
+}
 
 function companyLabel(company) {
   return company.nombre_comercial || company.nombre || company.razon_social || company.id
@@ -109,8 +153,12 @@ async function initialize(container, current) {
   current.error = ''
   render(container)
   try {
-    const result = await requestApi('/api/v1/projected/companies', { token: current.accessToken })
+    const companyContext = getCompanyContext()
+    const result = companyContext.loaded
+      ? companyContext
+      : await loadCompanyContext(companyContext.userId, current.accessToken)
     if (state !== current) return
+    if (result.error) throw new Error(result.error)
     current.companies = result.companies ?? []
     const selected = current.companies.find((company) => company.id === current.companyId)
       ?? current.companies[0]
@@ -670,12 +718,158 @@ export function renderConfigurations(container, accessToken) {
   if (!state.initialized && !state.loading) void initialize(container, state)
 }
 
-export function disposeConfigurations() {}
+export function disposeConfigurations() {
+  state = emptyState()
+}
+
+function renderAgentCapabilities(token) {
+  const section = element('section', 'arex-gemini-body arex-capabilities')
+  const company = getActiveCompanyId()
+  const api = '/api/v1/arex/configuration/capabilities' + (company ? '?company_id=' + encodeURIComponent(company) : '')
+  const groups = [
+    ['Proyectado', 'M3 5h18v14H3z M3 10h18 M9 10v9 M3 14.5h18', [
+      ['query', 'Consultar artículos'], ['add', 'Agregar artículos'], ['edit', 'Editar artículos'],
+      ['bulk', 'Aplicar cambios masivos'], ['delete', 'Eliminar artículos'],
+    ]],
+    ['Dashboard y voz', 'M3 4v16h18 M7 16v-4 M12 16V7 M17 16v-6', [
+      ['navigate', 'Navegar automáticamente'], ['filters', 'Aplicar y quitar filtros'],
+      ['forecast', 'Ejecutar pronósticos de ventas'], ['voice', 'Operar por voz'],
+    ]],
+    ['Seguridad y registro', 'M12 3 4 6v5q0 6 8 10 8-4 8-10V6z M8.5 12l2.5 2.5 4.5-5', [
+      ['confirm_all', 'Confirmar todas las modificaciones', 'Obligatorio en pantalla para cada propuesta.'],
+      ['history', 'Registrar historial de operaciones', 'Conserva los cambios y las consultas de AREX.'],
+    ]],
+  ]
+  const header = element('div', 'cap-header')
+  const title = element('div')
+  title.append(element('h3', '', 'Capacidades del agente'), element('p', '', company
+    ? 'Empresa activa · Se respetan los permisos de cada usuario.' : 'Ámbito personal · Solo para tu cuenta.'))
+  const badge = element('span', 'cap-badge', 'Consultando permisos…')
+  header.append(title, badge)
+  section.append(header)
+  const status = element('span', 'cap-status')
+  status.setAttribute('role', 'status')
+  void requestApi(api, { token }).then(({ editable, options, revision, storage }) => {
+    if (company !== getActiveCompanyId()) return
+    if (!options || groups.some(([, , items]) => items.some(([key]) => typeof options[key] !== 'boolean'))) {
+      throw new Error('La API no devolvió todas las capacidades. Actualiza el servidor.')
+    }
+    badge.dataset.storage = storage
+    badge.textContent = storage === 'supabase' ? 'Supabase' : 'Memoria temporal'
+    badge.title = storage === 'supabase' ? 'Se conserva al reiniciar.' : 'Se restablece al reiniciar el servidor.'
+    const grid = element('div', 'cap-grid')
+    const footer = element('div', 'cap-footer')
+    const fields = new Map()
+    options.confirm_all = true
+    let saved = { ...options }
+    const reset = button('Descartar cambios', 'data-native-button data-native-button--outline', () => {
+      for (const [key, input] of fields) input.checked = options[key] = saved[key]
+      refresh()
+    })
+    const save = button('Guardar capacidades', 'data-native-button cap-save', async () => {
+      if (company !== getActiveCompanyId()) return
+      grid.inert = true
+      save.disabled = reset.disabled = true
+      status.textContent = 'Guardando…'
+      try {
+        const suffix = (company ? '&' : '?') + 'revision=' + revision
+        const result = await requestApi(api + suffix, { token, method: 'PUT', body: options })
+        revision = result.revision
+        saved = { ...result.options }
+        refresh()
+        status.textContent = storage === 'supabase' ? 'Capacidades actualizadas en Supabase.' : 'Capacidades actualizadas hasta reiniciar el servidor.'
+        status.dataset.state = 'success'
+      } catch (error) {
+        refresh()
+        status.textContent = error.message
+        status.dataset.state = 'error'
+      } finally { grid.inert = false }
+    })
+    function refresh() {
+      const dirty = [...fields.keys()].filter(key => options[key] !== saved[key]).length
+      save.disabled = !dirty
+      reset.hidden = !dirty
+      reset.disabled = !dirty
+      status.dataset.state = dirty ? 'pending' : ''
+      status.textContent = !editable ? 'Solo lectura · Contacta con el administrador para cambiar los permisos.'
+        : dirty ? (dirty === 1 ? '1 cambio pendiente' : dirty + ' cambios pendientes')
+          : storage === 'supabase' ? 'Los ajustes se conservan al reiniciar.' : 'Los ajustes se restablecen al reiniciar el servidor.'
+      for (const group of grid.children) {
+        const inputs = group.querySelectorAll('input')
+        group.querySelector('small').textContent = group.querySelectorAll('input:checked').length + ' de ' + inputs.length
+      }
+    }
+    for (const [heading, path, items] of groups) {
+      const group = element('section', 'cap-group')
+      const head = element('div', 'cap-group-title')
+      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+      icon.setAttribute('viewBox', '0 0 24 24')
+      icon.setAttribute('aria-hidden', 'true')
+      const stroke = document.createElementNS(icon.namespaceURI, 'path')
+      stroke.setAttribute('d', path)
+      icon.append(stroke)
+      head.append(icon, element('h4', '', heading), element('small'))
+      group.append(head)
+      for (const [name, label, note] of items) {
+        const row = element('label', 'cap-option')
+        const copy = element('span', '', label)
+        if (note) copy.append(element('span', 'cap-note', note))
+        const input = document.createElement('input')
+        input.type = 'checkbox'
+        input.setAttribute('role', 'switch')
+        input.setAttribute('aria-label', label)
+        input.checked = name === "confirm_all" || options[name]
+        input.disabled = name === "confirm_all" || !editable
+        input.addEventListener('change', () => { options[name] = input.checked; refresh() })
+        fields.set(name, input)
+        row.append(copy, input)
+        group.append(row)
+      }
+      grid.append(group)
+    }
+    footer.append(status)
+    if (editable) footer.append(reset, save)
+    section.append(grid, footer)
+    refresh()
+    const history = element('details')
+    history.append(element('summary', '', 'Mi historial de operaciones'))
+    const list = element('ol')
+    history.append(list)
+    history.addEventListener('toggle', async () => {
+      if (!history.open || company !== getActiveCompanyId()) return
+      list.textContent = 'Consultando…'
+      try {
+        const events = await requestApi('/api/v1/arex/history' + (company ? '?company_id=' + encodeURIComponent(company) : ''), { token })
+        if (company !== getActiveCompanyId()) return
+        list.replaceChildren()
+        if (!events.length) list.textContent = 'Sin operaciones registradas.'
+        for (const item of events) {
+          const states = { applied: 'Aplicada', completed: 'Completada', failed: 'Fallida', pending: 'Pendiente',
+            cancelled: 'Cancelada', expired: 'Vencida', evicted: 'Retirada' }
+          const label = [new Date(item.at).toLocaleString('es'), (item.tool || item.operation).replaceAll('_', ' '),
+            states[item.status] ?? item.status]
+          if (item.rows != null) label.push(item.rows + ' filas')
+          const row = element('li', '', label.join(' · '))
+          if (item.instruction) row.append(element('p', '', item.instruction))
+          list.append(row)
+        }
+      } catch (error) { list.textContent = error.message }
+    })
+    section.append(history)
+  }).catch(error => {
+    badge.textContent = 'Sin conexión'
+    status.dataset.state = 'error'
+    section.append(status)
+    status.textContent = error.status === 404
+      ? 'La API conectada no incluye la ruta de capacidades. Actualiza o reinicia el servidor FastAPI.'
+      : error.message
+  })
+  return section
+}
 
 function renderArexProviders(token) {
   const card = element('section', 'data-native-card arex-gemini-settings')
-  const details = element('details', 'arex-gemini-accordion')
-  details.open = true
+  const panel = element('div', 'arex-gemini-accordion')
   const body = element('div', 'arex-gemini-body')
   const status = element('p', 'arex-gemini-status', 'Consultando proveedores…')
   const connections = element('div')
@@ -684,16 +878,15 @@ function renderArexProviders(token) {
   const names = { gemini: 'Google Gemini', openai: 'OpenAI', claude: 'Claude (Anthropic)' }
   const options = Object.entries(names).map(([value, label]) => ({ value, label }))
   const provider = selectInput('arex-key-provider', [{ value: 'auto', label: 'Detectar por la clave' }, ...options], 'auto')
+  provider.setAttribute('aria-label', 'Proveedor de la nueva clave')
+  const providerField = field('Proveedor de la nueva clave', provider)
+  providerField.firstElementChild.hidden = true
   const key = textInput({ name: 'arex-api-key', type: 'password', placeholder: 'Pega aquí tu API Key',
     autocomplete: 'new-password', maxLength: 512 })
   key.spellcheck = false
   key.setAttribute('aria-label', 'API Key de AREX')
-  const reveal = button('◉', 'arex-gemini-reveal', () => {
-    key.type = key.type === 'password' ? 'text' : 'password'
-    reveal.setAttribute('aria-label', key.type === 'password' ? 'Mostrar API Key' : 'Ocultar API Key')
-  }, { ariaLabel: 'Mostrar API Key' })
   const wrap = element('div', 'arex-gemini-key-wrap')
-  wrap.append(key, reveal)
+  wrap.append(key)
   const hint = element('p', 'projected-settings-source')
   function preview() {
     const value = key.value.trim()
@@ -708,25 +901,27 @@ function renderArexProviders(token) {
   function show(config) {
     const available = options.filter(o => config.providers[o.value].configured)
     connections.replaceChildren()
-    for (const { value, label } of options) {
+    for (const { value } of options) {
       const info = config.providers[value]
-      const row = element('div', 'arex-gemini-actions')
-      row.append(element('p', 'projected-settings-source',
-        [label, info.model, info.key_source || 'Sin clave'].join(' · ')))
       if (info.user_key) {
+        const row = element('div', 'arex-gemini-actions')
         row.append(button('Quitar clave de ' + info.label, 'data-native-button data-native-button--outline',
           () => update('/session-key?provider=' + value, 'DELETE')))
+        connections.append(row)
       }
-      connections.append(row)
     }
     preferences.replaceChildren()
     if (!available.length) return
     const primary = selectInput('arex-provider', available, config.provider,
       config.configured ? {} : { placeholder: 'Selecciona un proveedor' })
+    const model = selectInput('arex-model', [], '')
     const fallback = selectInput('arex-fallback', [{ value: '', label: 'Desactivado' }, ...available], config.fallback || '')
     const voice = selectInput('arex-voice', [{ value: '', label: 'Usar el principal si admite audio' },
       ...available.filter(o => o.value !== 'claude')], config.voice || '')
     function sync() {
+      const selected = config.providers[primary.value]
+      model.replaceChildren(...(selected?.models ?? []).map(name => new Option(name, name)))
+      model.value = selected?.model ?? ''
       for (const option of fallback.options) option.disabled = !!option.value && option.value === primary.value
       if (fallback.value === primary.value) fallback.value = ''
       save.disabled = !primary.value
@@ -734,12 +929,12 @@ function renderArexProviders(token) {
     }
     const save = button('Aplicar selección', 'data-native-button data-native-button--outline', () => {
       if (primary.value) update('/preferences', 'POST', {
-        provider: primary.value, fallback: fallback.value || null, voice: voice.value || null,
+        provider: primary.value, model: model.value || null, fallback: fallback.value || null, voice: voice.value || null,
       })
     })
     primary.addEventListener('change', sync)
     sync()
-    preferences.append(field('Proveedor principal', primary), field('Respaldo automático', fallback),
+    preferences.append(field('Proveedor principal', primary), field('Modelo', model), field('Respaldo automático', fallback),
       field('Transcripción de voz', voice),
       element('p', 'projected-settings-source', 'Al cambiar de proveedor se conserva el historial. Si activas el respaldo, podrá recibir tu consulta, historial y contexto o el audio si admite voz. Claude necesita Gemini u OpenAI para transcribir.'),
       save)
@@ -750,16 +945,18 @@ function renderArexProviders(token) {
     status.dataset.state = 'info'
     status.textContent = path === '/test' ? 'Validando la clave…' : 'Consultando configuración…'
     try {
-      const result = await requestApi(api + path, { method, token, body: payload })
+      const result = path
+        ? await requestApi(api + path, { method, token, body: payload })
+        : await loadArexProviderConfig(token)
       if (result.ok === false) throw new Error(result.detail)
       if (path) {
         key.value = ''
         key.type = 'password'
-        reveal.setAttribute('aria-label', 'Mostrar API Key')
         preview()
         window.dispatchEvent(new Event('arex:gemini-config-changed'))
       }
-      const config = result.providers ? result : await requestApi(api, { token })
+      const config = result.providers ? result : await loadArexProviderConfig(token, Boolean(path))
+      if (result.providers) cacheArexProviderConfig(token, config)
       show(config)
       status.textContent = [result.detail, config.configured ? 'Activo · ' + config.label : 'Selecciona un proveedor configurado.'].filter(Boolean).join(' ')
       status.dataset.state = config.configured ? 'success' : 'info'
@@ -772,12 +969,23 @@ function renderArexProviders(token) {
   }
   const check = button('Guardar y probar API Key', 'data-native-button data-native-button--outline', () => {
     if (!key.value.trim()) return key.focus()
-    update('/test', 'POST', { provider: provider.value, api_key: key.value.trim() })
+    const api_key = key.value.trim()
+    key.value = ''
+    preview()
+    update('/test', 'POST', { provider: provider.value, api_key })
   })
-  body.append(status, connections, preferences, field('Proveedor de la nueva clave', provider), wrap, hint, check,
+  body.append(status, connections, preferences, providerField, wrap, hint, check,
     element('p', 'projected-settings-source', 'Las claves personales y preferencias se guardan en la memoria del servidor para tu usuario hasta que se reinicie.'))
-  details.append(element('summary', '', 'Agente AREX · Proveedores de IA'), body)
-  card.append(details)
-  void update()
+  panel.append(element('div', 'arex-gemini-heading', 'Agente AREX · Proveedores de IA'), body)
+  card.append(panel, renderAgentCapabilities(token))
+  if (arexProviderConfigToken === token && arexProviderConfig) {
+    show(arexProviderConfig)
+    status.textContent = arexProviderConfig.configured
+      ? 'Activo · ' + arexProviderConfig.label
+      : 'Selecciona un proveedor configurado.'
+    status.dataset.state = arexProviderConfig.configured ? 'success' : 'info'
+  } else {
+    void update()
+  }
   return card
 }

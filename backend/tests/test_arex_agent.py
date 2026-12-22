@@ -164,7 +164,7 @@ def fake_gemini(monkeypatch, calls):
             pass
 
     monkeypatch.setattr(genai, "Client", Client)
-    monkeypatch.setenv("GEMINI_API_KEY", "dummy")
+    monkeypatch.setattr("backend.api.routes.arex.get_user_gemini_api_key", lambda _: "dummy")
 
 
 def test_stream_stops_after_failure(ctx, monkeypatch):

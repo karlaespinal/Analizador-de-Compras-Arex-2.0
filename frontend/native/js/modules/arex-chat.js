@@ -1,3 +1,4 @@
+import { saveTransformation } from '../services/projected-actions.js'
 import { button, element } from '../core/dom.js'
 import { currentRoute } from '../core/router.js'
 import { agentScope, emit, updateViews, requestView, rememberProjection } from '../services/agent.js'
@@ -200,6 +201,9 @@ function getCompanyScopedDataset() {
 window.addEventListener('arex:open-chat', openChat)
 window.addEventListener('arex:gemini-config-changed', () => {
   if (!state.userId) return
+  state.scopeKey = null
+  discardPending(state)
+  if (state.sending) cancelResponse()
   state.connectionChecked = false
   state.connectionState = 'Verificando proveedor…'
   if (activeHost) renderArexChat(activeHost, state.accessToken, state.userId)
@@ -245,9 +249,127 @@ function beginDrag(event, panel, header) {
   window.addEventListener('pointercancel', stop, { once: true })
 }
 
+function discardPending(owner) {
+  for (const item of owner.messages) {
+    if (item.action?.status === 'pending') void discardProposal(item.action, item.id)
+  }
+}
+
+function cancelResponse() {
+  const owner = state
+  owner.request?.abort()
+  owner.messages = owner.messages.map(item => item.pending
+    ? { ...item, failed: true, pending: false, content: 'Respuesta cancelada.', tool: null } : item)
+  if (owner.voiceMode) returnToChatBox(owner)
+  renderArexChat(activeHost, owner.accessToken, owner.userId)
+}
+
+function pauseControl() {
+  const control = button('Ⅱ', 'arex-native-control', () => {
+    const speech = window.speechSynthesis
+    if (!speech?.speaking) return
+    if (speech.paused) speech.resume()
+    else speech.pause()
+    control.textContent = speech.paused ? '▶' : 'Ⅱ'
+  }, { ariaLabel: 'Pausar o reanudar lectura' })
+  return control
+}
+
+async function loadPublicationOptions(owner, model) {
+  const sequence = owner.catalogSequence = (owner.catalogSequence ?? 0) + 1
+  owner.model = model
+  owner.publication = null
+  owner.versions = []
+  owner.error = ''
+  owner.loadingCatalog = true
+  renderArexChat(activeHost, owner.accessToken, owner.userId)
+  try {
+    const path = '/api/v1/dashboard/models' + (model ? '/' + encodeURIComponent(model) + '/versions' : '?limit=100')
+    const data = await requestApi(path, { token: owner.accessToken, companyId: owner.company })
+    if (state !== owner || sequence !== owner.catalogSequence || owner.company !== getActiveCompanyId()) return
+    if (model) owner.versions = data
+    else owner.models = data.items
+    if (!(model ? owner.versions : owner.models)?.length) owner.error = 'No hay publicaciones disponibles en este ámbito.'
+  } catch {
+    owner.error = 'No se pudo consultar el catálogo de publicaciones.'
+  } finally {
+    if (state === owner && sequence === owner.catalogSequence && owner.company === getActiveCompanyId()) {
+      owner.loadingCatalog = false
+      renderArexChat(activeHost, owner.accessToken, owner.userId)
+    }
+  }
+}
+
+function publicationFields(scope, owner) {
+  const select = (label, options, value, onChange) => {
+    const input = document.createElement('select')
+    input.setAttribute('aria-label', label)
+    input.append(new Option(label, ''))
+    for (const [text, id] of options) input.append(new Option(text, id))
+    input.value = value ?? ''
+    input.disabled = owner.sending || owner.loadingCatalog
+    input.onchange = () => onChange(input.value)
+    scope.append(input)
+  }
+  select('Modelo publicado', (owner.models ?? []).map(m => [m.name, m.model_id]), owner.model,
+    id => void loadPublicationOptions(owner, id))
+  if (owner.model) select('Versión publicada', owner.versions.map(v => ['v' + v.version, v.version]),
+    owner.publication?.version, version => {
+      const v = owner.versions.find(item => String(item.version) === version)
+      owner.publication = v ? { model_id: owner.model, version: v.version, snapshot_sha256: v.snapshot_sha256 } : null
+      owner.scopeKey = null
+      owner.error = ''
+      renderArexChat(activeHost, owner.accessToken, owner.userId)
+    })
+}
+
+function businessOutput(card, data) {
+  const ref = data.publication
+  const owner = state
+  card.append(element('strong', '', data.title ?? 'Catálogo publicado'),
+    element('small', '', ' · v' + ref.version + ' · ' + ref.model_id))
+  if (data.calculated_at) card.append(element('p', '', new Date(data.calculated_at).toLocaleString()))
+  const facts = data.facts ?? data
+  for (const [name, value] of Object.entries(facts.totals ?? {})) {
+    card.append(element('p', '', name + ' · ' + (value ?? 'Sin datos')))
+  }
+  if (facts.comparison?.totals) {
+    for (const [name, value] of Object.entries(facts.comparison.totals)) {
+      card.append(element('p', '', name + ' · período anterior ' + (value ?? 'Sin datos') +
+        ' · variación ' + (facts.comparison.absolute_change?.[name] ?? 'Sin datos')))
+    }
+  }
+  const rows = Array.isArray(facts) ? facts : facts.rows ?? facts.records ?? facts.series ?? data.sources
+  if (rows?.length) {
+    const table = element('table', 'arex-facts')
+    const keys = Object.keys(rows[0]).slice(0, 12)
+    const header = table.insertRow()
+    for (const key of keys) header.append(element('th', '', key))
+    for (const row of rows.slice(0, 20)) {
+      const tr = table.insertRow()
+      for (const key of keys) tr.insertCell().textContent = typeof row[key] === 'object'
+        ? JSON.stringify(row[key]) : String(row[key] ?? '—')
+    }
+    card.append(table)
+  }
+  if (data.definition && facts.dashboard_id) {
+    card.append(button('Abrir dashboard guardado', 'arex-native-proposal-button', () => {
+      if (owner !== state || owner.company !== getActiveCompanyId() ||
+          owner.publication?.snapshot_sha256 !== ref.snapshot_sha256) return
+      requestView({ type: 'navigate', route: 'dashboard', saved: { ...ref, dashboard_id: facts.dashboard_id,
+        revision: facts.revision, company: owner.company } })
+    }))
+  }
+  const details = element('details')
+  details.append(element('summary', '', 'Ver datos, filtros y procedencia'), element('pre', '', JSON.stringify(data, null, 2)))
+  card.append(details)
+  return card
+}
+
 function renderOutput(ui) {
   const card = element('section', 'arex-native-proposal')
   card.style.overflowX = 'auto'
+  if (ui.type === 'business') return businessOutput(card, ui.data)
   if (ui.type === 'chart' && Array.isArray(ui.rows)) {
     card.append(element('strong', '', ui.title))
     const rows = ui.rows.slice(0, 24).filter(row => Number.isFinite(row.value))
@@ -297,8 +419,21 @@ function renderOutput(ui) {
 }
 
 function checkTarget(proposal) {
+  if (proposal.section && proposal.section !== currentRoute()) {
+    throw new Error('Cambió el módulo. Solicita una nueva propuesta.')
+  }
   const { dataset, view } = agentScope()
   const id = { transfer: dataset?.dataset_id, dashboard: dataset?.dataset_id, data: dataset?.dataset_id, integration: view.integration_id, projected: view.result_id }[proposal.module]
+  if (proposal.module === 'projected' && proposal.status === 'pending') {
+    if (proposal.lineal_id && (proposal.lineal_id !== (view.lineal_id ?? dataset?.dataset_id)
+      || proposal.lineal_version !== (view.lineal_version ?? dataset?.version ?? 0))) {
+      throw new Error('Cambió la fuente de Datos Lineal. Solicita una propuesta nueva.')
+    }
+    const selected = proposal.operations.flatMap(op => op.resolved_filters ?? []).find(filter => filter.selected_codes)
+    if (selected && JSON.stringify(selected.selected_codes) !== JSON.stringify(view.selected)) {
+      throw new Error('La selección cambió. Solicita una propuesta nueva.')
+    }
+  }
   if (proposal.company_id !== getActiveCompanyId() || !id || id !== proposal.target) {
     throw new Error('Cambió la empresa o la selección. Vuelve al origen para revisar los cambios.')
   }
@@ -308,6 +443,11 @@ function renderMessage(message) {
   const row = element('article', `arex-native-message arex-native-message--${message.role}`)
   if (message.role === 'assistant') row.append(element('span', 'arex-native-avatar', 'A'))
   const bubble = element('div', 'arex-native-bubble')
+  if (message.tool) {
+    const labels = { running: 'Consultando', completed: 'Consulta completada', pending: 'Propuesta pendiente', failed: 'Consulta rechazada' }
+    bubble.append(element('small', '', (labels[message.tool.state] ?? 'Herramienta') + ' · ' + message.tool.name))
+  }
+  if (message.outputs?.some(ui => ui.type === 'business') && message.content) bubble.append(element('small', '', 'Explicación generada'))
   if (message.provider) bubble.append(element('small', '', message.provider))
   if (message.pending && !message.content) {
     bubble.append(element('span', 'arex-native-thinking', 'Arex está respondiendo…'))
@@ -328,32 +468,38 @@ function renderMessage(message) {
 function renderProposal(proposal, messageId) {
   const card = element('section', 'arex-native-proposal')
   card.append(element('strong', '', proposal.summary || 'Arex propone cambios en Proyectado.'))
-  const operations = element('ul', 'arex-native-proposal-operations')
-  for (const operation of proposal.operations ?? []) {
-    const { op, affected_rows, ...parameters } = operation
-    const description = op + ' · ' + JSON.stringify(parameters)
-    operations.append(element('li', '', description + (affected_rows == null ? '' : ' · ' + affected_rows + ' filas')))
+  if (proposal.status === 'pending') {
+    const preview = element('details')
+    preview.open = true
+    preview.append(element('summary', '', 'Revisar propuesta · ' + proposal.target),
+      element('pre', '', JSON.stringify({
+        revisión: proposal.expected_version, origen: proposal.origin, operaciones: proposal.operations,
+        muestraAnterior: proposal.before_sample, muestraPropuesta: proposal.after_sample,
+      }, null, 2)))
+    card.append(preview)
+  }
+  if (proposal.units != null) card.append(element('p', '', 'Variación de compra · ' + proposal.units.toLocaleString('es') + ' unidades'))
+  if (proposal.status === 'pending' && proposal.challenge) {
+    card.append(element('p', '', proposal.voiceApproved ? 'Voz verificada. Confirma en pantalla.'
+      : 'Di «AREX, confirmo ' + proposal.challenge + '» y luego confirma en pantalla.'))
   }
   if (proposal.impact != null) card.append(element('p', '', 'Variación de inversión · ' + proposal.impact.toLocaleString('es')))
   for (const warning of proposal.warnings ?? []) card.append(element('p', '', warning))
-  card.append(operations)
   for (const [label, rows] of [['Prioridades por cobertura', proposal.priority], ['Pronóstico', proposal.forecast]]) {
     if (!Array.isArray(rows) || !rows.length) continue
     const details = document.createElement('details')
     details.append(element('summary', '', label), renderOutput({ type: 'table', rows, total: rows.length }))
     card.append(details)
   }
-  if (proposal.before_sample?.length || proposal.after_sample?.length) {
-    const details = document.createElement('details')
-    details.append(element('summary', '', 'Ver muestra antes y después'))
-    const sample = element('pre', 'arex-native-proposal-sample')
-    sample.textContent = JSON.stringify({ antes: proposal.before_sample, después: proposal.after_sample }, null, 2)
-    details.append(sample)
-    card.append(details)
-  }
   if (proposal.error) card.append(element('p', 'arex-native-proposal-error', proposal.error))
   if (proposal.status === 'applied') {
     card.append(element('p', 'arex-native-proposal-status', 'Cambios aplicados · versión ' + proposal.version))
+    if (proposal.module === 'projected' && proposal.operations?.length && proposal.operations[0].op !== 'undo' && !proposal.lineal_id) {
+      card.append(button('Guardar transformación', 'arex-native-proposal-button arex-native-proposal-button--outline', () => {
+        try { saveTransformation(proposal) }
+        catch (error) { card.append(element('p', 'arex-native-proposal-error', error.message)) }
+      }))
+    }
     if (proposal.undo_available) {
       card.append(button('Deshacer cambios', 'arex-native-proposal-button arex-native-proposal-button--outline', () => {
         void undoProjectedAction(proposal, messageId)
@@ -369,7 +515,7 @@ function renderProposal(proposal, messageId) {
     const actions = element('div', 'arex-native-proposal-actions')
     actions.append(button(proposal.status === 'applying' ? 'Aplicando…' : 'Confirmar cambios', 'arex-native-proposal-button', () => {
       void applyProposal(proposal, messageId)
-    }, { disabled: proposal.status === 'applying' }))
+    }, { disabled: proposal.status === 'applying' || Boolean(proposal.challenge && !proposal.voiceApproved) }))
     actions.append(button('Descartar', 'arex-native-proposal-button arex-native-proposal-button--outline', () => {
       void discardProposal(proposal, messageId)
     }, { disabled: proposal.status === 'applying' }))
@@ -394,15 +540,21 @@ async function applyProposal(proposal, messageId) {
     checkTarget(proposal)
     const result = await requestApi(`/api/v1/arex/actions/${encodeURIComponent(proposal.proposal_id)}/apply`, {
       method: 'POST', token: owner.accessToken,
-      body: { company_id: getActiveCompanyId() },
+      body: { company_id: getActiveCompanyId(), confirmation: proposal.proposal_id,
+        challenge: proposal.voiceApproved ? proposal.challenge : undefined },
     })
     if (state !== owner) return
     updateProposal(messageId, {
       status: 'applied', result_id: result.result_id, version: result.version, undo_available: result.undo_available,
     }, owner)
-    if (owner.company === getActiveCompanyId()) updateViews(result)
+    if (owner.company === getActiveCompanyId()) {
+      updateViews(result)
+      if (owner.voiceMode) speakVoiceResponse(owner, 'Cambios aplicados.' + (result.summary
+        ? ' Compra final de ' + result.summary.final_units + ' unidades.' : ''))
+    }
   } catch (error) {
     emit('action-failed', proposal.proposal_id)
+    if (owner.voiceMode) speakVoiceResponse(owner, 'No pude verificar la aplicación. Revisa la propuesta.')
     if (state !== owner) return
     updateProposal(messageId, {
       status: 'pending', error: error instanceof Error ? error.message : 'No se pudo aplicar la propuesta.',
@@ -420,6 +572,7 @@ async function discardProposal(proposal, messageId) {
     })
     if (!response.cancelled) throw new Error('Propuesta caducada o ya procesada.')
     if (state === owner) updateProposal(messageId, { status: 'discarded' }, owner)
+    return true
   } catch (error) {
     if (state === owner) updateProposal(messageId, {
       error: error instanceof Error ? error.message : 'No se pudo descartar la propuesta.',
@@ -444,16 +597,67 @@ async function undoProjectedAction(proposal, messageId) {
     })
     if (state !== owner) return
     updateProposal(messageId, { status: 'undone', undo_available: false }, owner)
-    if (owner.company === getActiveCompanyId()) updateViews(result)
+    if (owner.company === getActiveCompanyId()) {
+      updateViews(result)
+      if (owner.voiceMode) speakVoiceResponse(owner, 'Cambio deshecho.')
+    }
   } catch (error) {
     if (state !== owner) return
+    if (owner.voiceMode) speakVoiceResponse(owner, 'No pude deshacer el cambio. Revisa la versión.')
     updateProposal(messageId, {
       status: 'applied', error: error instanceof Error ? error.message : 'No se pudo deshacer el cambio.',
     }, owner)
   }
 }
 
-function sendMessage(event, suggested) {
+function handleOperation(owner, content, voice, scope) {
+  const command = content.toLowerCase().replace(/[.,¡!¿?]/g, '').trim().replace(/\s+/g, ' ')
+  const pending = owner.messages.findLast(item => item.action?.status === 'pending' && item.action.module === 'projected')
+  const reply = text => {
+    if (owner !== state) return
+    owner.messages.push({ id: owner.nextId++, role: 'assistant', content: text })
+    returnToChatBox(owner)
+    if (owner.voiceMode) speakVoiceResponse(owner, text)
+  }
+  const confirm = /^(?:arex )?confirm(?:a|o|ar)(?: los cambios| la propuesta)?(?: [0-9 ]+)?$/.test(command)
+  const cancel = /^(?:arex )?(?:cancela|cancelar|descarta)(?: los cambios| la propuesta| la operación)?$/.test(command)
+  const undo = /^(?:arex )?(?:deshaz|revierte|deshacer)(?: el último cambio| la última modificación| la última operación)?$/.test(command)
+  if (pending && !confirm && !cancel) {
+    updateProposal(pending.id, { status: 'discarded' }, owner)
+    void discardProposal(pending.action, pending.id)
+  }
+  if (!undo && !confirm && !cancel) return false
+  if (!pending && !undo && owner.messages.at(-1)?.action?.module !== 'projected') return false
+  owner.draft = ''
+  owner.messages.push({ id: owner.nextId++, role: 'user', content })
+  if (undo) {
+    const last = owner.messages.findLast(item => item.action?.module === 'projected' && item.action.status === 'applied'
+      && item.action.target === scope.result_id && item.action.version === scope.result_version)
+    if (!last?.action.undo_available || voice || last.action.risk === 3) {
+      owner.messages.pop()
+      return false
+    }
+    else reply('Pulsa Deshacer en la tarjeta del cambio.')
+    return true
+  }
+  if (!pending) reply('No hay una propuesta pendiente de Proyectado.')
+  else if (cancel) {
+    void discardProposal(pending.action, pending.id).then(ok => reply(ok ? 'Propuesta descartada.' : 'No pude verificar la cancelación.'))
+  } else {
+    const p = pending.action
+    if (scope.result_id !== p.target || scope.result_version !== p.expected_version || owner.company !== getActiveCompanyId()) {
+      reply('Cambió la selección o la versión. Solicita otra propuesta.')
+    } else if (p.challenge) {
+      if (voice && owner.verifiedProposal === p.proposal_id && command.replaceAll(' ', '') === 'arexconfirmo' + p.challenge) {
+        updateProposal(pending.id, { voiceApproved: true }, owner)
+        reply('Confirmación verbal recibida. Pulsa Confirmar cambios para aplicar.')
+      } else reply('Repite la frase con el código de la tarjeta o cancela la propuesta.')
+    } else reply('Para autorizar esta operación pulsa Confirmar cambios en la tarjeta.')
+  }
+  return true
+}
+
+function sendMessage(event, suggested, voice = false) {
   event?.preventDefault()
   const current = state
   const content = String(suggested ?? current.draft).trim()
@@ -470,10 +674,18 @@ function sendMessage(event, suggested) {
     current.voiceStatus = 'processing'
   }
   const { dataset, view } = agentScope()
-  const scope = current.useDataContext ? { dataset_id: dataset?.dataset_id, dataset_version: dataset?.version,
+  if (current.published && !current.publication) {
+    current.error = 'Selecciona el modelo y la versión antes de consultar.'
+    if (current.voiceMode) returnToChatBox(current)
+    renderArexChat(activeHost, current.accessToken, current.userId)
+    return
+  }
+  const scope = current.publication ? { publication: current.publication,
+    ...(currentRoute() === 'proyectado' ? { result_id: view.result_id, result_version: view.result_version } : {}) } : current.useDataContext ? { dataset_id: dataset?.dataset_id, dataset_version: dataset?.version,
     mapping: dataset?.mapping ?? {}, ...view } : {}
-  const scopeKey = JSON.stringify([getActiveCompanyId(), scope.dataset_id, scope.dataset_version, scope.result_id,
-    scope.result_version, scope.integration_id, scope.connection_id, current.useDataContext])
+  if (handleOperation(current, content, voice, scope)) return
+  const scopeKey = JSON.stringify([getActiveCompanyId(), currentRoute(), current.publication, scope.dataset_id, scope.dataset_version, scope.result_id,
+    scope.result_version, scope.lineal_id, scope.lineal_version, scope.integration_id, scope.connection_id, current.useDataContext])
   if (scopeKey !== current.scopeKey) {
     current.scopeKey = scopeKey
     current.historyStart = current.messages.length
@@ -495,7 +707,7 @@ function sendMessage(event, suggested) {
     token: current.accessToken,
     signal: controller.signal,
     body: {
-      message: content,
+      message: content, channel: voice ? 'voz' : 'texto', final: true,
       history,
       ...scope, conversation_id: current.conversation, data_enabled: current.useDataContext,
       company_id: getActiveCompanyId(),
@@ -504,14 +716,19 @@ function sendMessage(event, suggested) {
     onEvent: ({ data }) => {
       if (state !== current || controller.signal.aborted || !data || typeof data !== 'object') return
       if (current.company !== getActiveCompanyId()) return
+      if (data.tool) {
+        current.messages = current.messages.map(item => item.id === assistantId ? { ...item, tool: data.tool } : item)
+        renderArexChat(activeHost, current.accessToken, current.userId)
+      }
       if (data.provider) {
         current.messages = current.messages.map(item => item.id === assistantId
           ? { ...item, provider: data.provider + (data.fallback ? ' · respaldo' : '') } : item)
       }
       if (data.ui) {
         if (['navigate', 'forecast', 'projection'].includes(data.ui.type)) {
+          if (current.voiceMode && (data.ui.route === 'dashboard' || data.ui.type === 'forecast')) minimizeVoiceExperience(current)
           if (!requestView(data.ui)) current.error = 'No se pudo abrir la vista con la fuente seleccionada.'
-        } else if (['chart', 'table', 'pdf', 'export'].includes(data.ui.type)) {
+        } else if (['business', 'chart', 'table', 'pdf', 'export'].includes(data.ui.type)) {
           current.messages = current.messages.map(item => item.id === assistantId
             ? { ...item, outputs: [...(item.outputs ?? []), data.ui] } : item)
         }
@@ -522,6 +739,7 @@ function sendMessage(event, suggested) {
       }
       if (data.action && typeof data.action === 'object') {
         emit('action-proposed', data.action.proposal_id)
+        if (current.voiceMode) returnToChatBox(current)
         current.messages = current.messages.map((item) => item.id === assistantId ? { ...item, action: data.action } : item)
         renderArexChat(activeHost, current.accessToken, current.userId)
       }
@@ -542,7 +760,8 @@ function sendMessage(event, suggested) {
     if (current.voiceMode && !controller.signal.aborted) {
       const answer = current.messages.find((item) => item.id === assistantId)
       current.voiceLastAssistantText = answer?.content ?? ''
-      if (answer?.content && !answer.failed) speakVoiceResponse(current, answer.content)
+      if (answer?.content && !answer.failed) speakVoiceResponse(current, answer.content +
+        (answer.action?.challenge ? ' Lee en voz alta la frase de la tarjeta y confirma en pantalla.' : ''))
       else {
         current.voiceStatus = 'listening'
         startVoiceRecorder(current)
@@ -712,7 +931,8 @@ function sampleVoice(owner) {
   updateVoiceLevel(owner)
 
   if (['listening', 'speaking'].includes(owner.voiceStatus)) {
-    if (rms >= VOICE_THRESHOLD) {
+    if (rms >= VOICE_THRESHOLD && !(owner.voiceStatus === 'speaking'
+      && owner.messages.some(item => item.action?.challenge && item.action.status === 'pending'))) {
       if (owner.voiceStatus === 'speaking') {
         owner.voiceUtterance = null
         if ('speechSynthesis' in window) window.speechSynthesis.cancel()
@@ -755,16 +975,27 @@ async function transcribeVoiceSegment(owner, blob, session) {
   try {
     const form = new FormData()
     form.append('audio', blob, 'arex-conversacion.webm')
+    const pending = owner.messages.findLast(item => item.action?.status === 'pending' && item.action.challenge)
+    if (pending) form.append('proposal_id', pending.action.proposal_id)
     const result = await requestApi('/api/v1/arex/voice/transcribe', {
       method: 'POST', token: owner.accessToken, body: form, signal: controller.signal,
     })
     if (state !== owner || !owner.voiceMode || owner.voiceSession !== session || controller.signal.aborted) return
     const transcript = String(result?.transcript ?? '').trim()
     if (!transcript) throw new Error('No te escuché bien. Repite tu solicitud cuando AREX vuelva a escuchar.')
+    const normalize = text => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+    const heard = normalize(transcript)
+    if (result.final === false || result.partial === true || !heard
+      || normalize(owner.voiceLastAssistantText).includes(heard)) {
+      owner.voiceStatus = 'listening'
+      startVoiceRecorder(owner)
+      return
+    }
+    owner.verifiedProposal = result.verified_proposal
     owner.voiceLastUserText = transcript
     owner.voiceStatus = 'processing'
     owner.draft = transcript
-    sendMessage()
+    sendMessage(undefined, undefined, true)
   } catch (error) {
     if (state !== owner || controller.signal.aborted) return
     owner.voiceStatus = 'error'
@@ -812,6 +1043,7 @@ function speakVoiceResponse(owner, text) {
   const finish = () => {
     if (state !== owner || owner.voiceUtterance !== utterance) return
     owner.voiceUtterance = null
+    discardVoiceRecording(owner)
     owner.voiceLevel = 0
     owner.voiceStatus = 'listening'
     startVoiceRecorder(owner)
@@ -946,6 +1178,8 @@ function renderVoiceExperience() {
   }
 
   const actions = element('div', 'arex-voice-actions')
+  actions.append(pauseControl())
+  if (state.sending) actions.append(button('Cancelar respuesta', 'arex-voice-end', cancelResponse))
   if (state.voiceStatus === 'error') {
     actions.append(button('Reintentar escucha', 'arex-voice-retry', () => retryVoiceListening(), { ariaLabel: 'Reintentar escucha' }))
   }
@@ -1084,10 +1318,13 @@ export function renderArexChat(host, accessToken, userId) {
     connection.dataset.status = state.connectionState.includes(' configurado ·') ? 'configured' : 'disconnected'
     brand.lastChild.append(element('strong', '', 'Arex IA'), connection)
     const controls = element('div', 'arex-native-controls')
+    if (state.sending) controls.append(button('×', 'arex-native-control', cancelResponse, { ariaLabel: 'Cancelar respuesta' }))
+    else controls.append(pauseControl())
     controls.append(button('■', 'arex-native-control', stopSpeech, { ariaLabel: 'Detener lectura de voz' }))
     controls.append(button('⌫', 'arex-native-control', () => {
       if (state.sending) return
       state.scopeKey = null
+      discardPending(state)
       state.messages = []
       state.error = ''
       renderArexChat(host, state.accessToken, state.userId)
@@ -1119,15 +1356,26 @@ export function renderArexChat(host, accessToken, userId) {
       sourceOption.textContent = !activeDataset ? 'Contexto del módulo' : `${activeDataset.filename} · ${activeDataset.rows.toLocaleString()} filas`
       scopeSelect.append(sourceOption)
     }
-    scopeSelect.value = state.useDataContext && hasContext ? 'active' : 'none'
+    scopeSelect.append(new Option('Modelo empresarial publicado', 'published'))
+    scopeSelect.value = state.published ? 'published' : state.useDataContext && hasContext ? 'active' : 'none'
     scopeSelect.disabled = state.sending
     scopeSelect.addEventListener('change', () => {
       state.scopeKey = null
-      state.useDataContext = scopeSelect.value === 'active'
+      state.useDataContext = scopeSelect.value !== 'none'
+      state.published = scopeSelect.value === 'published'
+      state.publication = null
+      state.error = ''
+      discardPending(state)
+      state.messages = []
+      if (state.published) return void loadPublicationOptions(state, '')
       renderArexChat(host, state.accessToken, state.userId)
     })
     scopeLabel.append(scopeSelect)
-    scope.append(scopeLabel, element('span', '', state.recording
+    scope.append(scopeLabel)
+    if (state.published) publicationFields(scope, state)
+    scope.append(element('span', '', state.published
+      ? 'Los agregados y metadatos se comparten con el proveedor seleccionado.'
+      : state.recording
       ? 'Grabando… el audio se transcribe al detener la grabación.'
       : state.transcribing
         ? 'Transcribiendo audio…'
@@ -1194,7 +1442,7 @@ export function renderArexChat(host, accessToken, userId) {
     panel.append(header, scope, messages)
     if (voiceBanner) panel.append(voiceBanner)
     if (state.error) panel.append(element('p', 'arex-native-error', state.error))
-    panel.append(voiceLaunch, composer, element('footer', 'arex-native-footer', 'Con contexto, el proveedor recibe agregados y muestras limitadas. Cada cambio requiere confirmación.'))
+    panel.append(voiceLaunch, composer, element('footer', 'arex-native-footer', 'Con contexto, el proveedor recibe agregados y muestras limitadas. Revisa las propuestas antes de confirmar.'))
     root.append(panel)
     requestAnimationFrame(() => { messages.scrollTop = messages.scrollHeight })
   }

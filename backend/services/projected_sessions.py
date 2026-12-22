@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from decimal import Decimal
 from threading import RLock
@@ -32,6 +32,27 @@ class ProjectedResultError(ValueError):
 
 
 @dataclass
+class DetailState:
+    formulas: dict[str, str] = field(default_factory=dict)
+    labels: dict[str, str] = field(default_factory=dict)
+    hidden: set[str] = field(default_factory=set)
+    removed: set[str] = field(default_factory=set)
+    deleted: pd.DataFrame | None = None
+    description: str = ""
+
+    def visible(self, frame):
+        columns = [c for c in frame if c not in self.hidden and c not in self.removed]
+        if len(columns) == len(frame.columns) and not self.labels:
+            return frame
+        return frame.loc[:, columns].rename(columns=self.labels)
+
+
+def revision_bytes(frame, detail):
+    return sum(int(item.memory_usage(index=True, deep=True).sum())
+               for item in (frame, detail.deleted) if item is not None)
+
+
+@dataclass
 class ProjectedResultSession:
     result_id: str
     owner_id: str
@@ -43,13 +64,17 @@ class ProjectedResultSession:
     expires_at: float
     company_id: str | None = None
     published_dataset_id: str | None = None
-    undo_dataframe: pd.DataFrame | None = None
+    detail: DetailState = field(default_factory=DetailState)
+    history: tuple = ()
+    input_columns: tuple = ()
+    sales_columns: tuple = ()
     edit_version: int = 0
     source_dataset: str | None = None
     source_version: int | None = None
     config: dict | None = None
     mapping: dict | None = None
     calculated_columns: tuple = ()
+    provenance: dict | None = None
 
 
 _results: OrderedDict[str, ProjectedResultSession] = OrderedDict()
@@ -241,22 +266,31 @@ def get_latest_projected_result(owner_id: str, company_id: str | None = None) ->
 
 def replace_projected_dataframe(
     result_id: str, owner_id: str, company_id: str | None, expected_version: int, dataframe: pd.DataFrame,
+    detail: DetailState | None = None, *, commit=None,
 ) -> ProjectedResultSession:
-    """Reemplaza el resultado solo tras confirmación; conserva un snapshot de deshacer."""
+    """Confirma bajo bloqueo y conserva el historial que cabe en los presupuestos."""
     with _lock:
         result = get_projected_result(result_id, owner_id)
         if result.company_id != company_id:
             raise ProjectedResultError("El resultado no pertenece a la empresa activa.", 403)
         if result.edit_version != expected_version:
             raise ProjectedResultError("El resultado cambió desde que se preparó la vista previa. Vuelve a solicitar el cambio.", 409)
-        current_bytes = int(dataframe.memory_usage(index=True, deep=True).sum())
-        backup_bytes = int(result.dataframe.memory_usage(index=True, deep=True).sum())
-        if current_bytes + backup_bytes > MAX_RESULT_MEMORY_BYTES:
-            raise ProjectedResultError("El cambio supera el límite de memoria para el resultado y su respaldo.", 413)
-        new_memory = current_bytes + backup_bytes
-        if _cached_memory_bytes() - result.memory_bytes + new_memory > MAX_TOTAL_RESULT_MEMORY_BYTES:
-            raise ProjectedResultError("No hay memoria temporal suficiente para guardar el respaldo de deshacer.", 503)
-        result.undo_dataframe = result.dataframe
+        detail = detail or result.detail
+        new_memory = revision_bytes(dataframe, detail)
+        available = min(MAX_RESULT_MEMORY_BYTES, MAX_TOTAL_RESULT_MEMORY_BYTES - _cached_memory_bytes() + result.memory_bytes)
+        history = []
+        for frame, state in ((result.dataframe, result.detail), *result.history[:9]):
+            size = revision_bytes(frame, state)
+            if new_memory + size > available:
+                break
+            history.append((frame, state))
+            new_memory += size
+        if not history:
+            raise ProjectedResultError("No hay memoria suficiente para conservar el respaldo de deshacer.", 413)
+        if commit:
+            commit()
+        result.history = tuple(history)
+        result.detail = detail
         result.dataframe = dataframe
         result.memory_bytes = new_memory
         result.edit_version += 1
@@ -266,7 +300,7 @@ def replace_projected_dataframe(
 
 def undo_projected_dataframe(
     owner_id: str, company_id: str | None, expected_result_id: str | None = None,
-    expected_version: int | None = None, *, selected: bool = False,
+    expected_version: int | None = None, *, selected: bool = False, commit=None,
 ) -> ProjectedResultSession:
     with _lock:
         result = (get_projected_result(expected_result_id, owner_id) if selected and expected_result_id is not None
@@ -275,12 +309,14 @@ def undo_projected_dataframe(
             raise ProjectedResultError("Proyectado ya tiene otro resultado; no se deshicieron cambios.", 409)
         if expected_version is not None and result.edit_version != expected_version:
             raise ProjectedResultError("Proyectado cambió desde esta edición; no se deshicieron cambios.", 409)
-        if result.undo_dataframe is None:
+        if not result.history:
             raise ProjectedResultError("No hay cambios de Arex para deshacer.", 409)
-        restored = result.undo_dataframe
-        result.undo_dataframe = None
-        result.dataframe = restored
-        result.memory_bytes = int(restored.memory_usage(index=True, deep=True).sum())
+        memory = revision_bytes(result.dataframe, result.detail)
+        if commit:
+            commit()
+        result.memory_bytes -= memory
+        result.dataframe, result.detail = result.history[0]
+        result.history = result.history[1:]
         result.edit_version += 1
         result.expires_at = monotonic() + RESULT_TTL_SECONDS
         return result
@@ -345,9 +381,14 @@ def query_projected_result(
     order: str | None = None,
     descending: bool = True,
 ) -> dict:
-    result = get_projected_result(result_id, owner_id)
+    from copy import copy
+    with _lock:
+        result = copy(get_projected_result(result_id, owner_id))
+    if result.provenance and (page_size == 0 or page_size > 500):
+        raise ProjectedResultError("Usa páginas de hasta 500 artículos para modelos publicados.", 422)
     positions = matching_positions(result.dataframe, search, only_purchase, filters)
     if order is not None:
+        order = {v: k for k, v in result.detail.labels.items()}.get(order, order)
         if order not in result.dataframe:
             raise ProjectedResultError("La columna de orden no existe.", 422)
         series = result.dataframe[order].iloc[positions].reset_index(drop=True)
@@ -360,9 +401,16 @@ def query_projected_result(
     effective_page_size = max(total_rows, 1) if page_size == 0 else page_size
     start = (page - 1) * effective_page_size
     records = result.dataframe.iloc[positions[start:start + effective_page_size]]
+    records = result.detail.visible(records)
     return {
         "records": _json_records(records),
-        "columns": [str(column) for column in result.dataframe.columns],
+        "code_column": result.detail.labels.get("Código", "Código") if "Código" in result.dataframe else None,
+        "columns": list(map(str, records.columns)),
+        "version": result.edit_version,
+        "undo_steps": len(result.history),
+        "history": [state.description for state in (result.detail, *(d for _, d in result.history[:-1]))]
+                   if result.history else [],
+        "hidden_columns": [result.detail.labels.get(c, c) for c in result.dataframe if c in result.detail.hidden],
         "total_rows": total_rows,
         "page": page,
         "page_size": effective_page_size,

@@ -1,9 +1,11 @@
+import { diagnosis, feedControls, planControls } from './procurement.js'
+import { detailActions } from '../services/projected-actions.js'
 import { bindAgent, unbindAgent, rememberProjection, activeProjection } from '../services/agent.js'
 import { button, dataTable, element, feedback, field, selectInput, textInput } from '../core/dom.js'
 import { getActiveAnalysis, getActiveDataset, setActiveAnalysis } from '../services/active-dataset.js'
 import { getActiveCompanyId } from '../services/active-company.js'
 import { navigate } from '../core/router.js'
-import { downloadFile, requestApi } from '../services/api-client.js'
+import { downloadFile, requestApi, uploadFile } from '../services/api-client.js'
 
 const PAGE_SIZE_OPTIONS = [25, 50, 100, 250, 500]
 const FILTER_DIMENSIONS = [
@@ -19,9 +21,15 @@ const mappingFields = [
   ['leadtime', 'Lead time (días)'], ['venta_prom', 'Venta promedio mensual'], ['prediccion', 'Predicción mensual'],
   ['costo', 'Costo unitario'], ['precio_venta', 'Precio de venta'], ['abc_sistema', 'Categoría ABC del sistema'],
   ['marca', 'Marca'], ['numero_interno', 'Número interno'], ['fecha_llegada', 'Fecha prevista de llegada'],
+  ['fecha_snapshot', 'Fecha del snapshot'], ['almacen', 'Almacén'],
   ['descripcion_en', 'Descripción en inglés'],
 ]
-const projectedRoles = new Set(mappingFields.map(([role]) => role))
+const publishedFields = [
+  ['familia','Familia'], ['categoria','Categoría'], ['proveedor','Proveedor'], ['unidad','Unidad'],
+  ['moneda','Moneda'], ['fisico','Inventario físico'], ['reservado','Reservado'], ['comprometido','Comprometido (informativo)'],
+  ['valor_inventario','Valor del inventario'], ['identidad','Estado de identidad'], ['maestro','Código maestro'],
+]
+const projectedRoles = new Set([...mappingFields, ...publishedFields].map(([role]) => role))
 
 function projectedMapping(mapping) {
   return Object.fromEntries(Object.entries(mapping ?? {}).filter(([role]) => projectedRoles.has(role)))
@@ -47,15 +55,23 @@ function defaultConfig() {
     multiplo: 1,
     usar_maximo: true,
     transito_en_stock: false,
+    politica_snapshot: 'as_published',
+    fecha_corte: null,
+    confirmar_granularidad_aditiva: false,
+    aceptar_ventas_nulas_como_cero: false,
+    aceptar_stock_nulo_como_cero: false,
   }
 }
 
 function emptyState() {
   return {
     accessToken: '', initialized: false, sourceType: 'dataset', preview: null,
+    publishedModels: [], publishedVersions: [], publishedContext: null, publishedSource: null,
+    publishedModelId: '', publishedVersion: '', publishedSourceId: '', mappingSuggestions: null,
+    publishedPreview: null, publishedLoading: false, publishedGeneration: 0,
     sheet: '', headerRow: 1, connections: [], connectionId: '', schema: '',
     catalog: null, table: '', inspection: null, mapping: {}, config: defaultConfig(),
-    calculation: null, query: null, order: null, descending: true, search: '', onlyPurchase: false,
+    selectedCodes: new Set(), selectionVersion: '', calculation: null, query: null, order: null, descending: true, search: '', onlyPurchase: false,
     filters: { marca: '', categoria_abc: '', familia: '' }, filterOptions: {},
     page: 1, pageSize: 100, tableExpanded: false,
     busy: false, hydrating: false, tableBusy: false, exportBusy: '', exportError: '', configExpanded: false, error: '', sourceError: '', tableError: '', publicationNotice: '',
@@ -110,6 +126,7 @@ function clearCalculation(current = state) {
   const resultId = current.calculation?.result_id
   rememberProjection(null)
   current.calculation = null
+  current.lineal = null
   current.query = null
   current.order = null
   current.filters = { marca: '', categoria_abc: '', familia: '' }
@@ -191,6 +208,148 @@ async function loadConnections(container) {
   }
 }
 
+function publishedPath(modelId, version = '', suffix = '') {
+  return `/api/v1/projected/published-models/${encodeURIComponent(modelId)}/versions/${encodeURIComponent(version)}${suffix}`
+}
+
+async function loadPublishedModels(container, offset = 0) {
+  const current = state
+  const generation = ++current.publishedGeneration
+  current.publishedLoading = true
+  current.sourceError = ''
+  render(container)
+  try {
+    const query = new URLSearchParams({ offset: String(offset), limit: '100', search: current.modelSearch ?? '' })
+    const catalog = await requestApi(`/api/v1/projected/published-models?${query}`, {
+      token: current.accessToken, companyId: current.companyId || null,
+    })
+    if (state !== current || generation !== current.publishedGeneration) return
+    current.modelTotal = catalog.total
+    current.modelOffset = offset
+    current.publishedModels = catalog.items ?? []
+  } catch (error) {
+    if (state === current && generation === current.publishedGeneration) current.sourceError = error.message
+  } finally {
+    if (state === current && generation === current.publishedGeneration) {
+      current.publishedLoading = false
+      render(container)
+    }
+  }
+}
+
+async function loadPublishedSelection(container, modelId, requestedVersion = '', sourceId = '') {
+  const current = state
+  const generation = ++current.publishedGeneration
+  current.publishedModelId = modelId
+  current.publishedVersion = ''
+  current.publishedSourceId = ''
+  current.publishedContext = null
+  current.publishedSource = null
+  current.mappingSuggestions = null
+  current.publishedPreview = null
+  current.mapping = {}
+  current.config = defaultConfig()
+  current.validation = null
+  current.sourceError = ''
+  invalidateSource(current)
+  if (!modelId) { render(container); return }
+  current.publishedLoading = true
+  render(container)
+  try {
+    const versions = await requestApi(`/api/v1/projected/published-models/${encodeURIComponent(modelId)}/versions`, {
+      token: current.accessToken, companyId: current.companyId || null,
+    })
+    if (state !== current || generation !== current.publishedGeneration) return
+    current.publishedVersions = versions
+    const selectedModel = current.publishedModels.find((item) => item.model_id === modelId)
+    const version = Number(requestedVersion || selectedModel?.current_version || versions[0]?.version || 0)
+    if (!version) throw new Error('El modelo no tiene versiones publicadas disponibles.')
+    const context = await requestApi(publishedPath(modelId, version), {
+      token: current.accessToken, companyId: current.companyId || null,
+    })
+    if (state !== current || generation !== current.publishedGeneration) return
+    current.publishedVersion = String(version)
+    current.publishedContext = context
+    const source = context.sources.find((item) => item.source_id === sourceId)
+      ?? context.sources.find((item) => item.availability === 'available')
+    if (source) await loadPublishedSource(container, source.source_id, generation)
+  } catch (error) {
+    if (state === current && generation === current.publishedGeneration) current.sourceError = error.message
+  } finally {
+    if (state === current && generation === current.publishedGeneration) {
+      current.publishedLoading = false
+      render(container)
+    }
+  }
+}
+
+async function loadPublishedSource(container, sourceId, parentGeneration = state.publishedGeneration) {
+  const current = state
+  const context = current.publishedContext
+  const source = context?.sources.find((item) => item.source_id === sourceId)
+  if (!source || source.availability !== 'available') {
+    current.sourceError = 'La fuente seleccionada no está disponible dentro de los límites seguros de Proyectado.'
+    current.publishedSource = null
+    render(container)
+    return
+  }
+  current.publishedSourceId = sourceId
+  current.publishedSource = source
+  current.mappingSuggestions = null
+  current.publishedPreview = null
+  current.mapping = {}
+  current.config = defaultConfig()
+  current.validation = null
+  current.sourceError = ''
+  invalidateSource(current)
+  const query = new URLSearchParams({
+    expected_snapshot_sha256: context.model.snapshot_sha256,
+    company_id: current.companyId || '',
+    source_type: 'published_model',
+    model_id: current.publishedModelId,
+    model_version: current.publishedVersion,
+    source_id: sourceId,
+  })
+  try {
+    const [suggestions, settings] = await Promise.all([
+      requestApi(`${publishedPath(current.publishedModelId, current.publishedVersion, `/sources/${encodeURIComponent(sourceId)}/mapping-suggestions`)}?${new URLSearchParams({ expected_snapshot_sha256: context.model.snapshot_sha256 })}`, {
+        token: current.accessToken, companyId: current.companyId || null,
+      }),
+      current.companyId ? requestApi(`/api/v1/projected/settings?${query}`, {
+        token: current.accessToken, companyId: current.companyId || null,
+      }) : Promise.resolve({}),
+    ])
+    if (state !== current || parentGeneration !== current.publishedGeneration || current.publishedSourceId !== sourceId) return
+    current.mappingSuggestions = suggestions
+    if (settings.has_saved_mapping) current.mapping = projectedMapping(settings.mapping)
+    current.config = { ...defaultConfig(), ...(settings.config ?? {}), forecast_id: null }
+  } catch (error) {
+    if (state === current && parentGeneration === current.publishedGeneration) current.sourceError = error.message
+  }
+  if (state === current && parentGeneration === current.publishedGeneration) render(container)
+}
+
+async function previewPublishedSource(container) {
+  const current = state
+  if (!current.publishedSource || !current.publishedContext) return
+  current.publishedLoading = true
+  render(container)
+  try {
+    const query = new URLSearchParams({
+      expected_snapshot_sha256: current.publishedContext.model.snapshot_sha256,
+      offset: '0', limit: '20',
+    })
+    current.publishedPreview = await requestApi(
+      `${publishedPath(current.publishedModelId, current.publishedVersion, `/sources/${encodeURIComponent(current.publishedSourceId)}/preview`)}?${query}`,
+      { token: current.accessToken, companyId: current.companyId || null },
+    )
+  } catch (error) {
+    current.sourceError = error.message
+  } finally {
+    if (state === current) { current.publishedLoading = false; render(container) }
+  }
+}
+
 async function loadActiveDataset(container, activeSource) {
   const current = state
   current.hydrating = true
@@ -241,13 +400,30 @@ async function loadActiveDataset(container, activeSource) {
 
 async function persistSettings(current = state) {
   const companyId = current.companyId || getActiveCompanyId()
-  const datasetId = current.preview?.dataset_id
-  if (!companyId || !datasetId || current.sourceType !== 'dataset') return
+  if (!companyId) return
+  let body
+  if (current.sourceType === 'dataset') {
+    const datasetId = current.preview?.dataset_id
+    if (!datasetId) return
+    body = { company_id: companyId, dataset_id: datasetId, source_type: 'dataset', mapping: current.mapping, config: current.config }
+  } else if (current.sourceType === 'published_model' && current.publishedSource && current.publishedContext) {
+    body = {
+      company_id: companyId,
+      source_type: 'published_model',
+      model_id: current.publishedModelId,
+      model_version: Number(current.publishedVersion),
+      source_id: current.publishedSourceId,
+      expected_snapshot_sha256: current.publishedContext.model.snapshot_sha256,
+      mapping: current.mapping,
+      config: current.config,
+    }
+  } else return
   try {
     await requestApi('/api/v1/projected/settings', {
       method: 'PUT',
       token: current.accessToken,
-      body: { company_id: companyId, dataset_id: datasetId, mapping: current.mapping, config: current.config },
+      companyId,
+      body,
     })
   } catch (error) {
     if (state === current) {
@@ -269,6 +445,11 @@ function changeSource(container, next) {
     current.catalog = null
     current.inspection = null
   }
+  if (current.sourceType === 'published_model') {
+    current.config = defaultConfig()
+    current.mapping = {}
+    current.validation = null
+  }
   current.sourceType = next
   current.schema = ''
   current.table = ''
@@ -280,6 +461,7 @@ function changeSource(container, next) {
     const activeSource = getActiveDataset()
     if (activeSource) void loadActiveDataset(container, activeSource)
   }
+  if (next === 'published_model') void loadPublishedModels(container)
 }
 
 async function calculate(container, event) {
@@ -301,6 +483,21 @@ async function calculate(container, event) {
       return
     }
     request = { source_type: 'dataset', dataset_id: current.preview.dataset_id, mapping: projectedMapping(current.mapping), config: current.config }
+  } else if (current.sourceType === 'published_model') {
+    if (!current.publishedContext || !current.publishedSource) {
+      current.error = 'Selecciona un modelo publicado, una versión y una fuente compatible.'
+      render(container)
+      return
+    }
+    request = {
+      source_type: 'published_model',
+      model_id: current.publishedModelId,
+      model_version: Number(current.publishedVersion),
+      source_id: current.publishedSourceId,
+      expected_snapshot_sha256: current.publishedContext.model.snapshot_sha256,
+      mapping: projectedMapping(current.mapping),
+      config: current.config,
+    }
   } else {
     if (!current.connectionId || !current.table || !current.inspection) {
       current.error = 'Selecciona una conexión y tabla SQL, y espera a que se carguen sus columnas.'
@@ -325,9 +522,19 @@ async function calculate(container, event) {
     if (!validation.valid) {
       const missing = (validation.missing_required ?? []).map((item) => item.label).join(', ')
       current.error = missing
-        ? `Completa los mapeos obligatorios en Configuraciones: ${missing}.`
+        ? `Completa o confirma los requisitos antes de calcular: ${missing}.`
         : validation.warnings?.join(' ') || 'La fuente no está preparada para Proyectado.'
+      render(container)
       return
+    }
+    if (request.source_type === 'published_model') {
+      if (state !== current || current.calculationGeneration !== generation) return
+      if (!window.confirm('Diagnóstico previo\n' + diagnosis(validation) + '\n¿Confirmas los mapeos y las advertencias para calcular?')) return
+      request.confirmar_diagnostico = true
+      if (request.config.forecast_id) {
+        if (!window.confirm('¿Sustituir solo la demanda mensual por el pronóstico seleccionado? Se mantienen las reglas de seguridad e inventario.')) return
+        request.confirmar_pronostico = true
+      }
     }
     const calculation = await requestApi('/api/v1/projected/calculate', { method: 'POST', token: current.accessToken, body: request })
     if (state !== current || current.calculationGeneration !== generation) {
@@ -336,7 +543,7 @@ async function calculate(container, event) {
     }
     current.calculation = calculation
     const activeAnalysis = getActiveAnalysis()
-    const replaceId = activeAnalysis?.dataset_id ?? null
+    const replaceId = current.sourceType === 'published_model' ? null : (activeAnalysis?.dataset_id ?? null)
     const publishPath = `/api/v1/projected/results/${encodeURIComponent(calculation.result_id)}/publish${replaceId ? `?replace_dataset_id=${encodeURIComponent(replaceId)}` : ''}`
     try {
       const published = await requestApi(publishPath, { method: 'POST', token: current.accessToken })
@@ -400,6 +607,11 @@ function loadResultPage(container, page = state.page, { preserveSearchFocus = fa
       })
       if (state !== current || controller.signal.aborted) return
       current.filterOptions = query.filter_options ?? current.filterOptions
+      if (query.total_pages && query.total_pages < current.page) {
+        loadResultPage(container, query.total_pages)
+        return
+      }
+      current.calculation.version = query.version ?? current.calculation.version ?? 0
       current.query = query
       current.tableError = ''
     } catch (error) {
@@ -424,7 +636,7 @@ async function exportResult(container, format) {
     await downloadFile(`/api/v1/projected/results/${encodeURIComponent(resultId)}/export`, {
       method: 'POST', token: current.accessToken,
       // La exportación incluye el resultado completo, independientemente de la página y los filtros visibles.
-      body: { format, search: '', only_purchase: false, marca: '', categoria_abc: '', familia: '' },
+      body: { format, expected_version: current.calculation.version ?? 0, search: '', only_purchase: false, marca: '', categoria_abc: '', familia: '' },
       filename: `arex_proyectado.${format}`,
       revokeDelay: format === 'xlsx' ? 60_000 : 1000,
     })
@@ -441,6 +653,80 @@ async function exportResult(container, format) {
 function renderConnectionFields(container) {
   const current = state
   const wrapper = element('div', 'projected-native-fields')
+  if (current.sourceType === 'published_model') {
+    const search = textInput({ name: 'model-search', value: current.modelSearch ?? '', type: 'search' })
+    search.onchange = () => {
+      current.modelSearch = search.value
+      void loadPublishedModels(container)
+    }
+    wrapper.append(field('Buscar modelo', search, 'native-field'))
+    if (current.modelOffset > 0) wrapper.append(button('Modelos anteriores', 'data-native-button', () => loadPublishedModels(container, current.modelOffset - 100)))
+    if (current.modelOffset + 100 < current.modelTotal) wrapper.append(button('Más modelos', 'data-native-button', () => loadPublishedModels(container, current.modelOffset + 100)))
+    const models = selectInput('published-model', [
+      { value: '', label: 'Selecciona un modelo publicado' },
+      ...current.publishedModels.map((item) => ({
+        value: item.model_id,
+        label: `${item.name} · ${item.category || 'General'} · v${item.current_version}`,
+      })),
+    ], current.publishedModelId)
+    models.addEventListener('change', () => { void loadPublishedSelection(container, models.value) })
+    wrapper.append(field('Modelo empresarial', models, 'native-field'))
+    if (current.publishedContext) {
+      const version = selectInput('published-model-version', current.publishedVersions.map((item) => ({
+        value: String(item.version),
+        label: `Versión ${item.version} · ${item.published_at ? new Date(item.published_at).toLocaleDateString('es') : 'fecha no disponible'}`,
+      })), current.publishedVersion)
+      version.addEventListener('change', () => { void loadPublishedSelection(container, current.publishedModelId, version.value) })
+      wrapper.append(field('Versión inmutable', version, 'native-field'))
+      const sources = current.publishedContext.sources ?? []
+      const source = selectInput('published-model-source', [
+        { value: '', label: 'Selecciona una fuente publicada' },
+        ...sources.map((item) => ({
+          value: item.source_id,
+          label: `${item.logical_name || 'Fuente'} · ${Number(item.rows ?? 0).toLocaleString('es')} filas · ${item.availability === 'available' ? 'disponible' : 'supera límites'}`,
+        })),
+      ], current.publishedSourceId)
+      source.addEventListener('change', () => { void loadPublishedSource(container, source.value) })
+      wrapper.append(field('Fuente o dataset derivado', source, 'native-field'))
+      const model = current.publishedContext.model
+      wrapper.append(element('div', 'projected-native-source-info',
+        `${model.name} · versión ${model.version} · publicado ${model.published_at ? new Date(model.published_at).toLocaleString('es') : 'sin fecha'} · SHA-256 ${String(model.snapshot_sha256 ?? '').slice(0, 12)}…`))
+      wrapper.append(feedback('info', `Fuentes: ${sources.length} · dimensiones: ${current.publishedContext.dimensions?.length ?? 0} · medidas: ${current.publishedContext.measures?.length ?? 0}. La fuente se consulta en solo lectura; el resultado de Proyectado es independiente.`))
+      const warnings = current.publishedContext.quality?.warnings ?? current.publishedContext.quality?.quality?.warnings ?? []
+      if (warnings.length) wrapper.append(feedback('info', `La publicación contiene ${warnings.length} advertencias de calidad; revisa la definición y procedencia antes de planificar.`))
+      if (!model.is_latest) wrapper.append(feedback('info', `Hay una versión más reciente publicada. Esta planificación permanece fijada a la versión ${model.version}; cambia de versión explícitamente para actualizarla.`))
+      wrapper.append(planControls(current))
+      if (current.publishedSource) {
+        const forecast = element('div')
+        const showRuns = async (offset = 0) => {
+          try {
+            const path = '/api/v1/dashboard/forecast/predictive/runs?model_id=' + current.publishedModelId + '&version=' + current.publishedVersion + '&offset=' + offset
+            const rows = await requestApi(path, { token: current.accessToken, companyId: current.companyId || null })
+            if (!forecast.isConnected || current !== state) return
+            const picker = selectInput('purchase-forecast', [{ value: '', label: 'Demanda de la fuente' },
+              ...rows.filter(r => r.status === 'ready' && r.config.level === 'codigo').map(r => ({
+                value:r.run_id, label:[r.config.cutoff, r.config.days + ' días', r.config.frequency, r.config.unit, r.count + ' artículos', r.run_id.slice(0,8)].join(' · '),
+              }))], current.config.forecast_id ?? '')
+            picker.onchange = () => updateConfig(container, 'forecast_id', picker.value || null)
+            forecast.replaceChildren(field('Demanda de planificación', picker))
+            if (offset) forecast.append(button('Anterior', 'data-native-button', () => showRuns(offset - 25)))
+            if (rows.length === 25) forecast.append(button('Más', 'data-native-button', () => showRuns(offset + 25)))
+          } catch (error) { forecast.replaceChildren(feedback('error', error.message)) }
+        }
+        forecast.append(button('Elegir pronóstico de esta versión', 'data-native-button data-native-button--outline', () => showRuns()))
+        wrapper.append(forecast)
+        if (current.config.forecast_id) wrapper.append(feedback('info','Demanda predictiva · ' + current.config.forecast_id),
+          button('Volver a demanda histórica','data-native-button',()=>updateConfig(container,'forecast_id',null)))
+        wrapper.append(feedControls(current, (key, value) => updateConfig(container, key, value)))
+        wrapper.append(element('div', 'projected-native-source-info', `${current.publishedSource.rows.toLocaleString('es')} filas · ${current.publishedSource.columns.length.toLocaleString('es')} columnas · ${current.publishedSource.artifact_format || 'snapshot'} · datos autorizados bajo demanda`))
+        wrapper.append(button(current.publishedLoading ? 'Cargando vista previa…' : 'Vista previa (20 filas)', 'data-native-button data-native-button--outline', () => { void previewPublishedSource(container) }, { disabled: current.publishedLoading }))
+        if (current.publishedPreview) wrapper.append(renderPublishedPreview(current.publishedPreview))
+      }
+    }
+    if (current.publishedLoading) wrapper.append(feedback('info', 'Cargando catálogo y versión…'))
+    if (current.sourceError) wrapper.append(feedback('error', current.sourceError))
+    return wrapper
+  }
   if (current.sourceType === 'dataset') {
     const activeSource = getActiveDataset()
     if (current.hydrating) {
@@ -517,7 +803,31 @@ function renderMapping(container, availableColumns) {
     return mapping
   }
   const grid = element('div', 'projected-native-mapping-grid')
-  for (const [role, label] of mappingFields) {
+  if (state.sourceType === 'published_model' && state.mappingSuggestions) {
+    const apply = button('Aplicar sugerencias con evidencia', 'data-native-button data-native-button--outline', () => {
+      const proposals = []
+      for (const [role, candidates] of Object.entries(state.mappingSuggestions.suggestions ?? {})) {
+        const candidate = candidates.find((item) => item.recommended && item.score >= 0.75)
+        if (candidate) proposals.push({ role, column: candidate.column, score: candidate.score })
+      }
+      proposals.sort((left, right) => right.score - left.score || left.role.localeCompare(right.role))
+      const used = new Set()
+      const mapping = {}
+      for (const proposal of proposals) {
+        if (used.has(proposal.column)) continue
+        mapping[proposal.role] = proposal.column
+        used.add(proposal.column)
+      }
+      state.mapping = mapping
+      invalidateSource()
+      render(container)
+      void persistSettings(state)
+    })
+    grid.append(apply)
+    mapping.append(feedback('info', 'Las sugerencias se basan en nombres, tipos y catálogo semántico; la puntuación no es una probabilidad y no se aplican hasta que confirmes el botón.'))
+  }
+  const roles = state.sourceType === 'published_model' ? [...mappingFields.filter(([key]) => key !== 'similar'), ...publishedFields] : mappingFields
+  for (const [role, label] of roles) {
     const assignedElsewhere = new Set(Object.entries(state.mapping)
       .filter(([assignedRole, column]) => assignedRole !== role && column)
       .map(([, column]) => column))
@@ -529,10 +839,36 @@ function renderMapping(container, availableColumns) {
       render(container)
       void persistSettings(state)
     })
-    grid.append(field(label, select, 'native-field'))
+    const fieldWrapper = field(label, select, 'native-field')
+    const evidence = state.mappingSuggestions?.suggestions?.[role]?.slice(0, 2) ?? []
+    if (evidence.length) {
+      fieldWrapper.append(element('small', 'projected-native-mapping-evidence', `Sugerencias: ${evidence.map((item) => `${item.column} (${item.score.toFixed(2)}; ${item.evidence.join(' ')})`).join(' · ')}`))
+    }
+    grid.append(fieldWrapper)
   }
-  mapping.append(grid, element('p', 'data-native-privacy', 'Las columnas M.12…M.1 se detectan automáticamente; puedes fijar los extremos del histórico en los parámetros.'))
+  mapping.append(grid, element('p', 'data-native-privacy', state.sourceType === 'published_model'
+    ? 'El código, las ventas y las existencias deben mapearse explícitamente. Las identidades MDM no aprobadas no se tratan como coincidencias.'
+    : 'Las columnas M.12…M.1 se detectan automáticamente; puedes fijar los extremos del histórico en los parámetros.'))
   return mapping
+}
+
+function renderPublishedPreview(preview) {
+  const section = element('section', 'projected-native-published-preview')
+  section.append(element('h3', '', 'Vista previa publicada · solo lectura'))
+  const table = document.createElement('table')
+  const head = document.createElement('thead')
+  const header = document.createElement('tr')
+  for (const column of preview.source.columns.slice(0, 30)) header.append(element('th', '', column))
+  head.append(header)
+  const body = document.createElement('tbody')
+  for (const row of preview.records) {
+    const tr = document.createElement('tr')
+    for (const column of preview.source.columns.slice(0, 30)) tr.append(element('td', '', row[column] == null ? '—' : String(row[column])))
+    body.append(tr)
+  }
+  table.append(head, body)
+  section.append(table)
+  return section
 }
 
 function renderConfig(container, availableColumns) {
@@ -548,6 +884,25 @@ function renderConfig(container, availableColumns) {
     grid.append(field(label, control, 'native-field'))
   }
   configSelect('Meses de histórico', 'hist', [3, 6, 12, 18, 24])
+  if (state.sourceType === 'published_model') {
+    const factor = textInput({ name: 'factor_demanda', value: String(config.factor_demanda ?? 1), type: 'number' })
+    factor.step = '0.01'
+    factor.min = '0.01'
+    factor.max = '100'
+    factor.onchange = () => updateConfig(container, 'factor_demanda', Number(factor.value))
+    grid.append(field('Factor de demanda · 1 conserva la base', factor, 'native-field'))
+    const snapshotPolicy = selectInput('snapshot-policy', [
+      { value: 'as_published', label: 'No seleccionar snapshots (no válido para inventario histórico)' },
+      { value: 'latest_per_item', label: 'Último snapshot por artículo' },
+      { value: 'latest_per_item_warehouse', label: 'Último snapshot por artículo y almacén' },
+      { value: 'exact_cutoff', label: 'Snapshot en la fecha exacta de corte' },
+    ], config.politica_snapshot)
+    snapshotPolicy.addEventListener('change', () => updateConfig(container, 'politica_snapshot', snapshotPolicy.value))
+    grid.append(field('Política temporal de inventario', snapshotPolicy, 'native-field'))
+    const cutoff = textInput({ name: 'fecha_corte', value: config.fecha_corte ?? '', type: 'date' })
+    cutoff.addEventListener('change', () => updateConfig(container, 'fecha_corte', cutoff.value || null))
+    grid.append(field('Fecha de corte', cutoff, 'native-field'))
+  }
   const salesColumns = (label, key) => {
     const otherKey = key === 'ventas_ultimo' ? 'ventas_actual' : 'ventas_ultimo'
     const values = availableColumns.filter((column) => column !== config[otherKey])
@@ -578,12 +933,17 @@ function renderConfig(container, availableColumns) {
   const flags = element('div', 'projected-native-checks')
   for (const [name, label] of [
     ['agrupar', 'Agrupar códigos repetidos'],
-    ['consolidar_equivalentes', 'Consolidar equivalencias'],
+    ...(state.sourceType === 'published_model' ? [] : [['consolidar_equivalentes', 'Consolidar equivalencias']]),
     ['usar_efectividad', 'Evaluar efectividad de ventas'],
     ['usar_pendiente', 'Considerar pendiente de despacho'],
     ['transito_en_stock', 'Considerar tránsito como stock'],
     ['usar_abc', 'Calcular categoría ABC'],
     ['usar_maximo', 'Considerar stock máximo'],
+    ...(state.sourceType === 'published_model' ? [
+      ['confirmar_granularidad_aditiva', 'Confirmo que las filas repetidas por artículo representan cantidades aditivas'],
+      ['aceptar_ventas_nulas_como_cero', 'Confirmo que ventas históricas vacías significan cero ventas'],
+      ['aceptar_stock_nulo_como_cero', 'Confirmo que existencias vacías significan cero stock'],
+    ] : []),
   ]) {
     const checkbox = document.createElement('input')
     checkbox.type = 'checkbox'
@@ -597,6 +957,61 @@ function renderConfig(container, availableColumns) {
   return details
 }
 
+function linealPicker(current) {
+  const box = element('div', 'projected-native-exports')
+  const options = element('div')
+  const status = element('small', '', current.lineal ? current.lineal.filename : 'Origen del cálculo')
+  const load = button('Datos Lineal · Elegir fuente para AREX', 'data-native-button data-native-button--outline', async () => {
+    load.disabled = true
+    try {
+      const { sources } = await requestApi('/api/v1/data/sources', { token: current.accessToken })
+      if (state !== current || !box.isConnected) return
+      const candidates = sources.filter(item => !item.published && Number.isInteger(item.version))
+      const picker = selectInput('arex-lineal-source', [
+        { value: '', label: 'Usar origen del cálculo' },
+        ...candidates.map((item, index) => ({ value: item.dataset_id,
+          label: (index + 1) + ' · ' + item.filename + ' · versión ' + item.version })),
+      ], current.lineal?.dataset_id)
+      picker.setAttribute('aria-label', 'Fuente de Datos Lineal para incorporar artículos')
+      picker.addEventListener('change', () => {
+        current.lineal = candidates.find(item => item.dataset_id === picker.value) ?? null
+        status.textContent = current.lineal?.filename ?? 'Origen del cálculo'
+      })
+      options.replaceChildren(picker)
+      status.textContent = candidates.length ? 'Solo lectura · se conserva el cálculo actual.' : 'Sin fuentes disponibles.'
+    } catch (error) { status.textContent = error.message }
+    finally { load.disabled = false }
+  })
+  const file = document.createElement('input')
+  file.type = 'file'
+  file.hidden = true
+  file.accept = '.xlsx,.xls,.csv'
+  const upload = button('Cargar fuente adicional', 'data-native-button data-native-button--outline', () => file.click())
+  file.addEventListener('change', async () => {
+    const source = file.files?.[0]
+    if (!source || !current.calculation) return
+    const resultId = current.calculation.result_id
+    const company = getActiveCompanyId()
+    upload.disabled = load.disabled = true
+    status.textContent = 'Leyendo Datos Lineal…'
+    try {
+      const result = await uploadFile('/api/v1/data/preview', source, {
+        company_id: company, keep_result_id: resultId, import_id: crypto.randomUUID(),
+      }, current.accessToken)
+      if (state !== current || current.calculation?.result_id !== resultId || getActiveCompanyId() !== company) return
+      current.lineal = { dataset_id: result.dataset_id, filename: result.filename, version: result.version }
+      options.replaceChildren()
+      status.textContent = result.filename + ' · ' + result.rows + ' filas · Lista para incorporar con AREX'
+    } catch (error) { status.textContent = error.message }
+    finally {
+      file.value = ''
+      upload.disabled = load.disabled = false
+    }
+  })
+  box.append(load, upload, file, options, status)
+  return box
+}
+
 function renderResults(container) {
   const calculation = state.calculation
   if (!calculation) {
@@ -608,9 +1023,30 @@ function renderResults(container) {
   const results = element('section', 'projected-native-results')
   const heading = element('div', 'data-native-preview-heading')
   heading.append(element('div'))
-  heading.firstChild.append(element('span', 'data-native-kicker', `RESULTADO REAL · ${calculation.source}`), element('h2', '', 'Planificación de compra'), element('p', '', `${Number(calculation.source_rows ?? 0).toLocaleString('es')} filas consultadas · ${calculation.source_type === 'sql' ? 'conexión SQL de solo lectura' : 'fuente temporal de Datos Lineal'}.`))
+  heading.firstChild.append(element('span', 'data-native-kicker', `RESULTADO REAL · ${calculation.source}`), element('h2', '', 'Planificación de compra'), element('p', '', `${Number(calculation.source_rows ?? 0).toLocaleString('es')} filas consultadas · ${calculation.source_type === 'sql' ? 'conexión SQL de solo lectura' : calculation.source_type === 'published_model' ? 'modelo publicado de solo lectura' : 'fuente temporal de Datos Lineal'}.`))
   heading.append(element('span', 'projected-native-count', `${calculation.summary.items_analyzed.toLocaleString('es')} artículos`))
   results.append(heading)
+  if (calculation.model) {
+    results.append(planControls(state, true))
+    if (calculation.forecast) results.append(feedback('info', 'Pronóstico ' + calculation.forecast.run_id +
+      ' · ' + calculation.forecast.days + ' días · factor ' + calculation.forecast.factor))
+    results.append(feedback('info', `Modelo ${calculation.model.name} · v${calculation.model.version} · publicación ${String(calculation.model.snapshot_sha256 ?? '').slice(0, 12)}… · fuente ${String(calculation.model.source_sha256 ?? '').slice(0, 12)}…. El resultado no modifica la publicación.`))
+    const diagnostics = calculation.planning_diagnostics ?? {}
+    const diagnosticEntries = [
+      ['Códigos repetidos', diagnostics.duplicate_item_code_rows],
+      ['Sin código', diagnostics.rows_without_item_code],
+      ['Sin existencias', diagnostics.rows_without_stock],
+      ['Sin costo', diagnostics.rows_without_cost],
+      ['Identidad ambigua', diagnostics.ambiguous_identity_rows],
+      ['Sin historial informado', diagnostics.rows_without_sales_history],
+    ].filter(([, value]) => value !== null && value !== undefined)
+    if (diagnosticEntries.length) {
+      const report = element('div', 'projected-native-model-diagnostics')
+      report.append(element('h3', '', 'Diagnóstico de abastecimiento'))
+      for (const [label, value] of diagnosticEntries) report.append(element('span', '', `${label}: ${Number(value).toLocaleString('es')}`))
+      results.append(report)
+    }
+  }
   if (state.publicationNotice) results.append(feedback('info', state.publicationNotice))
   if (calculation.persistence_warning) results.append(feedback('info', `El cálculo se completó, pero no se pudo guardar su trazabilidad: ${calculation.persistence_warning}`))
   if (calculation.more_rows_available || calculation.warnings.length) {
@@ -624,6 +1060,7 @@ function renderResults(container) {
     ['Artículos analizados', calculation.summary.items_analyzed, 'Después de las reglas de agrupación', 'blue', '▦'],
     ['Artículos con sugerido', calculation.summary.items_to_buy, 'Unidades sugeridas > 0', 'green', '✓'],
     ['Unidades sugeridas', calculation.summary.suggested_units, 'Resultado del motor de compra', 'cyan', '↗'],
+    ['Unidades finales', calculation.summary.final_units ?? calculation.summary.suggested_units, 'Incluye ajustes manuales y lotes', 'green', '✓'],
     ['Baja efectividad', calculation.summary.low_effectiveness, 'Inferior al umbral configurado', 'amber', '!'],
     ['Ventas en alza', calculation.summary.sales_up ?? 0, 'Tendencia positiva', 'green', '↗'],
     ['Ventas bajas', calculation.summary.sales_down ?? 0, 'Tendencia negativa o sin ventas recientes', 'rose', '↘'],
@@ -650,6 +1087,10 @@ function renderResults(container) {
   exports.append(button(state.exportBusy === 'csv' ? 'Preparando…' : 'CSV', 'data-native-button data-native-button--outline', () => { void exportResult(container, 'csv') }, { disabled: Boolean(state.exportBusy) }))
   toolbar.append(exports)
   tableCard.append(toolbar)
+  if (state.query) {
+    const current = state
+    tableCard.append(detailActions(current, () => current === state), linealPicker(current))
+  }
 
   const filters = element('div', 'projected-native-filters')
   const search = textInput({ name: 'projected-search', value: state.search, type: 'search', placeholder: 'Buscar código, descripción o valor…', maxLength: 200 })
@@ -716,7 +1157,98 @@ function renderResults(container) {
   if (state.exportError) tableCard.append(feedback('error', state.exportError))
   if (state.tableError) tableCard.append(feedback('error', state.tableError))
   if (state.tableBusy && !state.query) tableCard.append(feedback('info', 'Cargando filas…'))
-  if (state.query) tableCard.append(dataTable(state.query.columns, state.query.records, { emptyText: 'No hay filas que coincidan con los filtros.' }))
+  if (state.query) {
+    const { columns, records, code_column: codeColumn, version } = state.query
+    const table = dataTable(columns, records, { emptyText: 'No hay filas que coincidan con los filtros.' })
+    if (calculation.model && codeColumn && records.length) {
+      const editor = element('details', 'projected-native-mapping')
+      editor.append(element('summary', '', 'Explicar o ajustar un artículo de esta página'))
+      const item = selectInput('review-item', records.map((row, i) => ({ value: String(i), label: String(row[codeColumn]) })), '0')
+      const quantity = textInput({ name: 'review-quantity', type: 'number', value: '' })
+      const reason = textInput({ name: 'review-reason', value: '' })
+      const explanation = element('p')
+      const message = element('div')
+      const show = () => {
+        const row = records[Number(item.value)]
+        const config = calculation.config
+        explanation.textContent = [
+          'Histórico solicitado ' + config.hist + ' meses', 'Seguridad ' + config.seguridad + '%',
+          'Servicio ' + config.servicio + '%', 'Horizonte de reposición 30 días más plazo',
+          'Mínimo global ' + config.min_pedido, 'Múltiplo global ' + config.multiplo,
+          ...['Venta promedio mensual','Lead time (días)','Stock actual','Inventario comprometido','Stock en tránsito',
+            'Compras abiertas','Pendiente de despacho','Stock mínimo','Disponibilidad proyectada','Necesidad antes de múltiplos',
+            'Método predictivo','Pronóstico central','Demanda base antes del pronóstico','Demanda predictiva mensual','Demanda durante plazo','Seguridad porcentual (unidades)','Seguridad estadística (unidades)','Objetivo de inventario',
+            'Mínimo proveedor origen','Múltiplo proveedor origen','Sugerido original','Sugerido de compra','Cantidad manual',
+            'Cantidad ajustada','Motivo del ajuste','Comentario de Arex'].filter(k => row[k] != null).map(k => k + ' ' + row[k])
+        ].join(' · ')
+        quantity.value = ''
+        reason.value = ''
+      }
+      item.onchange = show
+      show()
+      const current = state
+      const submit = button('Confirmar ajuste', 'data-native-button', async () => {
+        const code = records[Number(item.value)][codeColumn]
+        if (!quantity.value || !reason.value.trim()) {
+          message.replaceChildren(feedback('error', 'Indica la cantidad y el motivo.'))
+          return
+        }
+        if (!window.confirm('¿Aplicar ' + quantity.value + ' a ' + code + ' respetando mínimos y múltiplos?')) return
+        submit.disabled = true
+        try {
+          const revision = await requestApi('/api/v1/projected/results/' + calculation.result_id + '/adjust', {
+            method: 'POST', token: current.accessToken, companyId: current.companyId || null,
+            body: { code, quantity: Number(quantity.value), reason: reason.value, confirmed: true, revision: version },
+          })
+          if (state !== current || current.calculation !== calculation) return
+          calculation.version = revision.version
+          calculation.summary.final_units = revision.final_units
+          current.publicationNotice = 'Cantidad ajustada ' + revision.adjusted + ' · Guarda la revisión para conservarla.' +
+            (revision.publication_failed ? ' No se actualizó el Dashboard.' : '')
+          loadResultPage(container)
+        } catch (error) { message.replaceChildren(feedback('error', error.message)) }
+        finally { submit.disabled = false }
+      })
+      editor.append(item, explanation, field('Cantidad manual', quantity, 'native-field'), field('Motivo', reason, 'native-field'), submit, message)
+      tableCard.append(editor)
+    }
+    const selectionVersion = calculation.result_id + '/' + version
+    if (state.selectionVersion !== selectionVersion) {
+      state.selectedCodes.clear()
+      state.selectionVersion = selectionVersion
+    }
+    const index = columns.indexOf(codeColumn)
+    if (index >= 0 && version === (calculation.version ?? 0)) {
+      const selected = state.selectedCodes
+      const clear = button('', 'data-native-button', () => {
+        selected.clear()
+        render(container)
+      })
+      const updateCount = () => {
+        clear.textContent = 'Selección AREX · ' + selected.size + '/30 · Limpiar'
+        clear.disabled = selected.size === 0
+      }
+      updateCount()
+      exports.prepend(clear)
+      const rows = table.querySelectorAll('tbody tr')
+      records.forEach((row, position) => {
+        const code = String(row[codeColumn] ?? '')
+        if (!code.trim() || code.length > 256) return
+        const check = document.createElement('input')
+        check.type = 'checkbox'
+        check.checked = selected.has(code)
+        check.setAttribute('aria-label', 'Seleccionar artículo ' + code)
+        check.addEventListener('change', () => {
+          if (check.checked && selected.size >= 30) check.checked = false
+          if (check.checked) selected.add(code)
+          else selected.delete(code)
+          updateCount()
+        })
+        rows[position].cells[index].prepend(check)
+      })
+    }
+    tableCard.append(table)
+  }
   const pager = element('div', 'data-native-pagination')
   if (state.query) {
     const first = state.query.total_rows ? (state.query.page - 1) * state.query.page_size + 1 : 0
@@ -741,18 +1273,27 @@ function render(container) {
   const card = element('section', 'data-native-card projected-native-source')
   const toggles = element('div', 'live-native-source-toggle')
   toggles.append(button('Fuente Datos Lineal', `live-native-tab${state.sourceType === 'dataset' ? ' live-native-tab--active' : ''}`, () => changeSource(container, 'dataset')))
+  toggles.append(button('Modelo publicado', `live-native-tab${state.sourceType === 'published_model' ? ' live-native-tab--active' : ''}`, () => changeSource(container, 'published_model')))
   toggles.append(button('Conexión SQL', `live-native-tab${state.sourceType === 'sql' ? ' live-native-tab--active' : ''}`, () => changeSource(container, 'sql')))
   card.append(toggles, renderConnectionFields(container))
   const availableColumns = state.sourceType === 'dataset'
     ? (state.preview?.dataset_id && state.sheet === (state.preview.selected_sheet ?? '') && state.headerRow === state.preview.header_row ? state.preview.columns : [])
-    : (state.inspection?.columns ?? [])
+    : state.sourceType === 'published_model'
+      ? (state.publishedSource?.columns ?? [])
+      : (state.inspection?.columns ?? [])
   card.append(renderMapping(container, availableColumns), renderConfig(container, availableColumns))
   const form = document.createElement('form')
   const footer = element('div', 'projected-native-form-footer')
-  footer.append(element('p', '', 'El cálculo se ejecuta en Python y no modifica la fuente.'), button(state.busy ? 'Validando y calculando…' : 'Calcular sugeridos', 'data-native-button', null, { type: 'submit', disabled: state.busy || state.hydrating || (state.sourceType === 'dataset' ? !state.preview?.dataset_id : !state.inspection) }))
+  footer.append(element('p', '', 'El cálculo utiliza el motor existente de Proyectado y no modifica la fuente ni los modelos publicados.'), button(state.busy ? 'Validando y calculando…' : 'Calcular sugeridos', 'data-native-button', null, { type: 'submit', disabled: state.busy || state.hydrating || (state.sourceType === 'dataset' ? !state.preview?.dataset_id : state.sourceType === 'published_model' ? !state.publishedSource : !state.inspection) }))
   form.append(footer)
   form.addEventListener('submit', (event) => { void calculate(container, event) })
   card.append(form)
+  if (state.validation?.warnings?.length) {
+    const diagnostics = element('div', 'projected-native-model-diagnostics')
+    diagnostics.append(element('h3', '', 'Advertencias y validaciones'))
+    for (const warning of state.validation.warnings) diagnostics.append(feedback(state.validation.valid ? 'info' : 'error', warning))
+    card.append(diagnostics)
+  }
   if (state.error) card.append(feedback('error', state.error))
   container.append(card)
   renderResults(container)
@@ -760,6 +1301,9 @@ function render(container) {
 
 export function renderProjected(container, accessToken) {
   bindAgent('proyectado', () => ({ source: state.sourceType === 'sql' ? null : undefined, result_id: state.calculation?.result_id, result_version: state.calculation?.version ?? 0, mapping: state.mapping,
+    lineal_id: state.lineal?.dataset_id, lineal_version: state.lineal?.version,
+    selected: state.selectionVersion === state.calculation?.result_id + '/' + (state.calculation?.version ?? 0)
+      ? [...state.selectedCodes] : [],
     projection_view: { ...state.filters, search: state.search, only_purchase: state.onlyPurchase,
       order: state.order, descending: state.descending } }), {
     'projection-filters': criteria => {
@@ -774,6 +1318,8 @@ export function renderProjected(container, accessToken) {
       if (state.calculation?.result_id !== result.result_id) return
       if (result.summary) state.calculation.summary = result.summary
       state.calculation.version = result.version
+      if (result.columns) state.calculation.columns = result.columns
+      if (state.order && !result.columns?.includes(state.order)) state.order = null
       void loadResultPage(container, state.page)
       if (result.publication_failed) {
         state.publicationNotice = 'Cambios guardados. No se pudo actualizar la publicación del Dashboard.'
@@ -787,7 +1333,9 @@ export function renderProjected(container, accessToken) {
       }
     }
   })
-  if (state.accessToken && state.accessToken !== accessToken) {
+  if ((state.accessToken && state.accessToken !== accessToken) || state.companyId !== (getActiveCompanyId() ?? '')) {
+    state.queryController?.abort()
+    window.clearTimeout(state.queryTimer)
     closeExpandedTable()
     state = emptyState()
   }

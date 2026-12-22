@@ -71,3 +71,20 @@ body.projected-table-expanded { overflow: hidden; }
   .projected-native-table-card--expanded { padding: 10px; }
   .projected-native-table-card--expanded .projected-native-table-heading { flex-direction: row; align-items: center; }
 }
+
+.projected-detail-actions { margin: 0 0 12px; color: var(--text-strong); font-size: .84rem; overflow-wrap: anywhere; }
+.projected-detail-actions summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
+.projected-detail-actions p, .projected-detail-actions ol { color: var(--muted); line-height: 1.5; }
+.projected-detail-actions pre { overflow: auto; max-height: 32vh; padding: 10px; white-space: pre-wrap; }
+.projected-detail-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.projected-native-table-card--expanded .projected-detail-actions[open] { max-height: 40vh; overflow: auto; }
+.projected-native-source-info { flex: 1 1 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft); color: var(--muted-strong); font-size: .62rem; overflow-wrap: anywhere; }
+.projected-native-mapping-evidence { display: block; margin-top: 5px; color: var(--muted); font-size: .58rem; line-height: 1.45; overflow-wrap: anywhere; }
+.projected-native-published-preview { width: 100%; max-width: 100%; margin-top: 10px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.projected-native-published-preview h3 { position: sticky; left: 0; margin: 0; padding: 9px 11px; color: var(--text-strong); background: var(--surface-soft); font-size: .68rem; }
+.projected-native-published-preview table { width: max-content; min-width: 100%; border-collapse: collapse; color: var(--text-strong); font-size: .58rem; }
+.projected-native-published-preview th, .projected-native-published-preview td { max-width: 260px; padding: 6px 8px; border-top: 1px solid var(--line); text-align: left; overflow-wrap: anywhere; }
+.projected-native-published-preview th { position: sticky; top: 0; background: var(--surface-soft); }
+.projected-native-model-diagnostics { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-soft); }
+.projected-native-model-diagnostics h3 { flex: 1 1 100%; margin: 0; color: var(--text-strong); font-size: .72rem; }
+.projected-native-model-diagnostics > span { padding: 5px 7px; border-radius: 6px; background: var(--surface); color: var(--muted-strong); font-size: .58rem; }

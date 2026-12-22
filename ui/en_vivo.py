@@ -220,8 +220,30 @@ def _panel(resultado: dict, fuente: str) -> None:
     st.caption(f"Fuente: {fuente} · Registros analizados: {r['filas_ventas']:,} · Actualizado: {pd.Timestamp.now().strftime('%H:%M:%S')}")
 
 
-@st.fragment(run_every="30s")
+def _sondeo_sql_activo() -> bool:
+    state = st.session_state
+    return bool(state.get("_app_tab_en_vivo_abierta", True)
+                and state.get("live_tipo_fuente", "Base de datos") == "Base de datos"
+                and state.get("live_tabla") and state.get("live_motor")
+                and state.get("bd_engines", {}).get(state["live_motor"]) is not None)
+
+
 def render() -> None:
+    if _sondeo_sql_activo():
+        _render_periodico()
+    else:
+        _render_contenido()
+
+
+@st.fragment(run_every="30s")
+def _render_periodico() -> None:
+    if not _sondeo_sql_activo():
+        st.rerun()
+        return
+    _render_contenido()
+
+
+def _render_contenido() -> None:
     if not st.session_state.get("_app_tab_en_vivo_abierta", True):
         return
     st.markdown('<div class="live-header"><div><span class="live-dot"></span> AREX · MONITOREO COMERCIAL</div><span class="live-badge">EN VIVO</span></div>', unsafe_allow_html=True)

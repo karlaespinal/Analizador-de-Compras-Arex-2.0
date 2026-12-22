@@ -70,7 +70,7 @@ def transfer(ctx, args):
     return save(ctx.owner, ctx.company, "transfer", ctx.dataset_id, ctx.dataset_version,
                 mapping, [dict(op="send_to_projected")], len(source.dataframe), [],
                 [dict(source=source.filename, columns=list(source.dataframe.columns))],
-                ["Se cambiará la fuente activa. Revisa los parámetros antes del cálculo.", *warnings])
+                ["Se cambiará la fuente activa. Revisa los parámetros antes del cálculo.", *warnings], ctx=ctx)
 
 
 def forecast(ctx, args):

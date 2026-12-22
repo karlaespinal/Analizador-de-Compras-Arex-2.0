@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AREX Transformations smoke test</title>
+  <link rel="stylesheet" href="../css/base/tokens.css">
+  <link rel="stylesheet" href="../css/modules/consolidation.css">
+</head>
+<body>
+  <main>
+    <output id="result" data-status="running">Ejecutando…</output>
+    <h1>Smoke test local del motor de Transformación y Calidad</h1>
+    <div id="transformations"></div>
+    <div id="quality"></div>
+  </main>
+  <script type="module">
+    import { renderDataQuality, renderDataTransformations } from '../js/modules/consolidation-transformations.js'
+
+    const result = document.querySelector('#result')
+    window.addEventListener('error', (event) => {
+      result.dataset.status = 'failed'
+      result.textContent = `ERROR: ${event.message}`
+    })
+    window.addEventListener('unhandledrejection', (event) => {
+      result.dataset.status = 'failed'
+      result.textContent = `ERROR: ${event.reason}`
+    })
+
+    const sources = [
+      { source_id: 'products', logical_name: 'Productos', rows: 2, columns: ['SKU', 'Store'], source_kind: 'upload' },
+      { source_id: 'inventory', logical_name: 'Inventario', rows: 2, columns: ['Code', 'Warehouse', 'Qty'], source_kind: 'upload' },
+      { source_id: 'derived', logical_name: 'Ventas derivadas', rows: 2, columns: ['SKU', 'Sales'], source_kind: 'derived', derived_pipeline_id: 'upstream' },
+    ]
+    let updatedDraft
+    let updatedRules
+    let cancelRequested = false
+    const pipeline = { pipeline_id: 'pipeline-1', name: 'Consolidación', source_ids: ['products'], depends_on: ['upstream'], operations: [] }
+    const transformationView = renderDataTransformations({
+      sources, pipelines: [
+        { pipeline_id: 'upstream', name: 'Ventas', status: 'completed', source_ids: ['products'], depends_on: [], operations: [] },
+        { ...pipeline, status: 'running' },
+        { pipeline_id: 'report', name: 'Informe', status: 'pending', source_ids: ['derived'], depends_on: ['pipeline-1'], operations: [] },
+      ], selectedPipelineId: pipeline.pipeline_id,
+      pipelineDraft: { ...pipeline, status: 'running' }, editingStepId: '', preview: null,
+      execution: { execution_id: 'exec-1', pipeline_id: 'pipeline-1', status: 'running', steps_completed: 1, steps_total: 3, elapsed_seconds: 1.2, current_step: 'Agrupar ventas' }, busy: false,
+      onSelectPipeline() {}, onDraftChange(value) { updatedDraft = value }, onEditStep() {},
+      onCreate() {}, onSave() {}, onPreview() {}, onExecute() {}, onDelete() {}, onCancelExecution() { cancelRequested = true },
+    })
+    document.querySelector('#transformations').append(transformationView)
+
+    const form = document.querySelector('.consolidation-operation-form')
+    form.elements.namedItem('operation_type').value = 'join'
+    form.elements.namedItem('column').value = 'SKU'
+    form.elements.namedItem('second_column').value = 'Store'
+    form.elements.namedItem('secondary_source').value = 'inventory'
+    form.elements.namedItem('secondary_source').dispatchEvent(new Event('change'))
+    form.elements.namedItem('right_column').value = 'Code'
+    form.elements.namedItem('right_column_2').value = 'Warehouse'
+    form.elements.namedItem('right_output_column').value = 'Qty'
+    form.elements.namedItem('join_type').value = 'left'
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+
+    const qualityView = renderDataQuality({
+      sources, rules: [], sourceId: 'products', report: null, busy: false,
+      onSourceChange() {}, onSaveRules(rules) { updatedRules = rules }, onRun() {},
+    })
+    document.querySelector('#quality').append(qualityView)
+    const qualityForm = document.querySelector('.consolidation-quality-rule-form')
+    qualityForm.elements.namedItem('rule_name').value = 'SKU obligatorio'
+    qualityForm.elements.namedItem('rule_type').value = 'required'
+    qualityForm.elements.namedItem('rule_column').value = 'SKU'
+    qualityForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+
+    const passed = updatedDraft?.operations?.[0]?.parameters?.left_columns?.join('|') === 'SKU|Store'
+      && updatedDraft?.operations?.[0]?.parameters?.right_columns?.join('|') === 'Code|Warehouse'
+      && updatedRules?.[0]?.type === 'required'
+      && document.querySelectorAll('.consolidation-pipeline-choice').length === 3
+      && document.querySelector('.consolidation-execution-progress')?.value === 1
+      && document.body.textContent.includes('Dependencias: Ventas')
+      && document.body.textContent.includes('Consumidores: Informe')
+      && (() => {
+        document.querySelector('.consolidation-execution-panel button')?.click()
+        return cancelRequested
+      })()
+    result.dataset.status = passed ? 'passed' : 'failed'
+    result.textContent = passed ? 'PASS: join compuesto, dependencias, progreso, cancelación y regla de calidad.' : 'FAIL: revisa la consola y los controles nativos.'
+  </script>
+</body>
+</html>

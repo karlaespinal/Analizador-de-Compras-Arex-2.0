@@ -51,6 +51,19 @@ function emptyState() {
     tableError: '',
     queryTimer: undefined,
     queryController: undefined,
+    registryModels: [],
+    registrySearch: '',
+    registryStatus: 'published',
+    registryOffset: 0,
+    registryTotal: 0,
+    registryModel: null,
+    registryVersions: [],
+    registryVersion: null,
+    registrySources: [],
+    registrySourceId: '',
+    registryPreview: null,
+    registryBusy: false,
+    registryError: '',
   }
 }
 
@@ -202,7 +215,19 @@ async function submitFile(container, event) {
     render(container)
     startQuery(container, 1)
   } catch (error) {
-    if (!inScope(current)) return
+    if (!inScope(current)) {
+      // La cancelación puede llegar después de que el servidor confirme la importación.
+      if (current.attempt && current.companyId !== getActiveCompanyId() && current.owner === getDatasetOwner()) {
+        try {
+          const { sources } = await requestApi('/api/v1/data/sources', {
+            token: current.accessToken, companyId: current.companyId,
+          })
+          const committed = sources.find(item => item.import_id === current.attempt.id)
+          if (committed && committed.dataset_id !== previous) await deleteDataset(committed.dataset_id, current)
+        } catch { /* La sesión temporal conserva su vencimiento si se perdió el acceso. */ }
+      }
+      return
+    }
     current.error = error instanceof Error ? error.message : 'No se pudo procesar el archivo.'
     if (error.status === 404 && current.dataset) {
       forgetSource(current, current.dataset.dataset_id)
@@ -267,6 +292,157 @@ async function showSources(container) {
   }
 }
 
+async function openExistingSource(container, datasetId) {
+  const current = state
+  if (!inScope(current) || current.busy || current.hydrating) return
+  current.hydrating = true
+  current.error = ''
+  render(container)
+  try {
+    const result = await requestApi(`/api/v1/data/metadata/${encodeURIComponent(datasetId)}`, { token: current.accessToken })
+    if (!inScope(current)) return
+    current.dataset = { ...result, company_id: current.companyId }
+    current.file = null
+    current.fileDatasetId = ''
+    current.page = 1
+    current.search = ''
+    current.pageData = { records: result.preview.slice(0, PAGE_SIZE), total_rows: result.rows, page: 1,
+      page_size: PAGE_SIZE, total_pages: Math.ceil(result.rows / PAGE_SIZE) }
+    setActiveDataset(current.dataset)
+    render(container)
+    startQuery(container, 1)
+  } catch (error) {
+    if (inScope(current)) current.error = error instanceof Error ? error.message : 'No se pudo abrir la fuente existente.'
+  } finally {
+    if (inScope(current)) { current.hydrating = false; render(container) }
+  }
+}
+
+async function searchRegistryModels(container) {
+  const current = state
+  if (current.registryBusy || !inScope(current)) return
+  current.registryBusy = true
+  current.registryError = ''
+  render(container)
+  try {
+    const query = new URLSearchParams({ offset: String(current.registryOffset), limit: '50', status: current.registryStatus })
+    if (current.registrySearch) query.set('search', current.registrySearch)
+    const result = await requestApi(`/api/v1/consolidation/models?${query}`, { token: current.accessToken })
+    if (!inScope(current)) return
+    current.registryModels = result.items ?? []
+    current.registryTotal = result.total ?? 0
+  } catch (error) {
+    if (inScope(current)) current.registryError = error instanceof Error ? error.message : 'No se pudieron buscar modelos publicados.'
+  } finally {
+    if (inScope(current)) { current.registryBusy = false; render(container) }
+  }
+}
+
+async function selectRegistryModel(container, modelId) {
+  const current = state
+  if (current.registryBusy || !inScope(current)) return
+  current.registryBusy = true
+  current.registryError = ''
+  current.registryPreview = null
+  current.registryVersions = []
+  current.registryVersion = null
+  current.registrySources = []
+  current.registrySourceId = ''
+  render(container)
+  try {
+    const model = await requestApi(`/api/v1/consolidation/models/${encodeURIComponent(modelId)}`, { token: current.accessToken })
+    const versions = await requestApi(`/api/v1/consolidation/models/${encodeURIComponent(modelId)}/versions`, { token: current.accessToken })
+    if (!inScope(current)) return
+    current.registryModel = model
+    current.registryVersions = versions
+    current.registryVersion = versions.some((item) => item.version === model.current_version)
+      ? model.current_version : versions[0]?.version ?? null
+    current.registrySources = current.registryVersion
+      ? await requestApi(`/api/v1/consolidation/models/${encodeURIComponent(modelId)}/versions/${current.registryVersion}/sources`, { token: current.accessToken })
+      : []
+    current.registrySourceId = current.registrySources[0]?.source_id ?? ''
+  } catch (error) {
+    if (inScope(current)) current.registryError = error instanceof Error ? error.message : 'No se pudo abrir el modelo publicado.'
+  } finally {
+    if (inScope(current)) { current.registryBusy = false; render(container) }
+  }
+}
+
+async function selectRegistryVersion(container, version) {
+  const current = state
+  if (!current.registryModel || current.registryBusy || !inScope(current)) return
+  current.registryBusy = true
+  current.registryPreview = null
+  current.registrySources = []
+  current.registrySourceId = ''
+  render(container)
+  try {
+    current.registrySources = await requestApi(
+      `/api/v1/consolidation/models/${encodeURIComponent(current.registryModel.model_id)}/versions/${version}/sources`,
+      { token: current.accessToken },
+    )
+    if (!inScope(current)) return
+    current.registryVersion = version
+    current.registrySourceId = current.registrySources[0]?.source_id ?? ''
+  } catch (error) {
+    if (inScope(current)) current.registryError = error instanceof Error ? error.message : 'No se pudo cargar la versión.'
+  } finally {
+    if (inScope(current)) { current.registryBusy = false; render(container) }
+  }
+}
+
+async function previewRegistrySource(container) {
+  const current = state
+  if (!current.registryModel || !current.registryVersion || !current.registrySourceId || current.registryBusy) return
+  current.registryBusy = true
+  current.registryError = ''
+  try {
+    const path = `/api/v1/consolidation/models/${encodeURIComponent(current.registryModel.model_id)}/versions/${current.registryVersion}/sources/${encodeURIComponent(current.registrySourceId)}/preview?offset=0&limit=25`
+    current.registryPreview = await requestApi(path, { token: current.accessToken })
+  } catch (error) {
+    if (inScope(current)) current.registryError = error instanceof Error ? error.message : 'No se pudo previsualizar la fuente publicada.'
+  } finally {
+    if (inScope(current)) { current.registryBusy = false; render(container) }
+  }
+}
+
+async function consumeRegistrySource(container) {
+  const current = state
+  if (!current.registryModel || !current.registryVersion || !current.registrySourceId || current.busy) return
+  current.busy = true
+  current.error = ''
+  render(container)
+  try {
+    const path = `/api/v1/consolidation/models/${encodeURIComponent(current.registryModel.model_id)}/versions/${current.registryVersion}/sources/${encodeURIComponent(current.registrySourceId)}/consume`
+    const consumed = await requestApi(path, { method: 'POST', token: current.accessToken })
+    if (!inScope(current)) {
+      await deleteDataset(consumed.dataset_id, current)
+      return
+    }
+    const metadata = await requestApi(`/api/v1/data/metadata/${encodeURIComponent(consumed.dataset_id)}`, { token: current.accessToken })
+    if (!inScope(current)) {
+      await deleteDataset(consumed.dataset_id, current)
+      return
+    }
+    current.dataset = { ...metadata, ...consumed, company_id: current.companyId, mapping: metadata.mapping ?? {} }
+    current.file = null
+    current.fileDatasetId = ''
+    current.search = ''
+    current.page = 1
+    current.pageData = { records: metadata.preview.slice(0, PAGE_SIZE), total_rows: metadata.rows, page: 1,
+      page_size: PAGE_SIZE, total_pages: Math.ceil(metadata.rows / PAGE_SIZE) }
+    current.notice = `Copia temporal de ${consumed.provenance.model_name} v${consumed.provenance.model_version}; la publicación original permanece intacta.`
+    setActiveDataset(current.dataset)
+    current.registryPreview = null
+    render(container)
+    startQuery(container, 1)
+  } catch (error) {
+    if (inScope(current)) current.error = error instanceof Error ? error.message : 'No se pudo incorporar la fuente publicada.'
+  } finally {
+    if (inScope(current)) { current.busy = false; render(container) }
+  }
+}
+
 function renderSources(card, container, current) {
   const toggle = button(current.sources ? 'Ocultar mis fuentes' : 'Ver mis fuentes en memoria', 'data-native-button data-native-button--subtle', () => {
     if (!current.sources) return void showSources(container)
@@ -291,8 +467,70 @@ function renderSources(card, container, current) {
         void clearFile(container, source.dataset_id)
       }
     }, { disabled: current.busy }))
+    if (!active) row.append(button('Abrir fuente', 'data-native-button data-native-button--outline', () => {
+      void openExistingSource(container, source.dataset_id)
+    }, { disabled: current.busy || current.hydrating }))
+    if (source.provenance) row.append(element('small', 'data-native-privacy', `Modelo ${source.provenance.model_name} · v${source.provenance.model_version}`))
     panel.append(row)
   }
+}
+
+function renderPublishedModelPicker(card, container, current) {
+  const panel = element('section', 'data-native-registry')
+  const heading = element('div', 'data-native-card-heading')
+  heading.append(element('span', 'data-native-icon', '◈'), element('div'))
+  heading.lastChild.append(element('h2', '', 'Usar un modelo publicado'), element('p', '', 'Las fuentes publicadas son inmutables; al incorporarlas se crea una sesión de trabajo independiente.'))
+  panel.append(heading)
+  const filters = element('div', 'data-native-options data-native-registry-filters')
+  const search = textInput({ name: 'registry-search', value: current.registrySearch, type: 'search', maxLength: 120, placeholder: 'Buscar modelo' })
+  search.addEventListener('change', () => { current.registrySearch = search.value.trim(); current.registryOffset = 0 })
+  const status = selectInput('registry-status', [
+    { value: 'published', label: 'Publicado' }, { value: 'stale', label: 'Desactualizado' },
+  ], current.registryStatus)
+  status.addEventListener('change', () => { current.registryStatus = status.value; current.registryOffset = 0; void searchRegistryModels(container) })
+  filters.append(field('Modelo', search), field('Estado', status))
+  filters.append(button(current.registryBusy ? 'Buscando…' : 'Buscar modelos', 'data-native-button data-native-button--outline', () => { void searchRegistryModels(container) }, { disabled: current.registryBusy }))
+  if (current.registryTotal > 50) {
+    const pages = Math.ceil(current.registryTotal / 50)
+    const page = Math.floor(current.registryOffset / 50) + 1
+    filters.append(button('‹', 'data-native-page-button', () => { current.registryOffset = Math.max(0, current.registryOffset - 50); void searchRegistryModels(container) }, { disabled: current.registryBusy || page <= 1, ariaLabel: 'Modelos anteriores' }))
+    filters.append(element('span', 'data-native-privacy', `Página ${page} de ${pages}`))
+    filters.append(button('›', 'data-native-page-button', () => { current.registryOffset += 50; void searchRegistryModels(container) }, { disabled: current.registryBusy || page >= pages, ariaLabel: 'Modelos siguientes' }))
+  }
+  panel.append(filters)
+  if (!current.registryModels.length) {
+    panel.append(feedback('info', 'Busca modelos publicados en la empresa activa. Si no hay resultados, verifica el ámbito y el estado.'))
+  } else {
+    const modelSelect = selectInput('published-model', current.registryModels.map((model) => ({
+      value: model.model_id, label: `${model.name} · ${model.category} · ${model.status}`,
+    })), current.registryModel?.model_id ?? '', { placeholder: 'Selecciona un modelo' })
+    modelSelect.addEventListener('change', () => { void selectRegistryModel(container, modelSelect.value) })
+    panel.append(field('Modelo autorizado', modelSelect))
+  }
+  if (current.registryModel && current.registryVersions.length) {
+    const versionSelect = selectInput('published-version', current.registryVersions.map((item) => ({
+      value: String(item.version), label: `Versión ${item.version} · revisión ${item.source_revision}`,
+    })), String(current.registryVersion ?? ''))
+    versionSelect.disabled = current.registryBusy
+    versionSelect.addEventListener('change', () => { void selectRegistryVersion(container, Number(versionSelect.value)) })
+    const sourceSelect = selectInput('published-source', current.registrySources.map((source) => ({
+      value: source.source_id, label: `${source.logical_name} · ${source.rows} filas · ${source.columns?.length ?? 0} columnas`,
+    })), current.registrySourceId)
+    sourceSelect.disabled = current.registryBusy || !current.registrySources.length
+    sourceSelect.addEventListener('change', () => { current.registrySourceId = sourceSelect.value; current.registryPreview = null; render(container) })
+    panel.append(field('Versión explícita', versionSelect), field('Fuente publicada', sourceSelect))
+    const actions = element('div', 'data-native-actions')
+    actions.append(button(current.registryBusy ? 'Cargando…' : 'Ver muestra', 'data-native-button data-native-button--outline', () => { void previewRegistrySource(container) }, { disabled: current.registryBusy || !current.registrySourceId }))
+    actions.append(button(current.busy ? 'Incorporando…' : 'Usar en Datos Lineal', 'data-native-button', () => { void consumeRegistrySource(container) }, { disabled: current.busy || current.registryBusy || !current.registrySourceId }))
+    panel.append(actions)
+  }
+  if (current.registryError) panel.append(feedback('error', current.registryError))
+  if (current.registryPreview) {
+    const preview = current.registryPreview
+    panel.append(element('p', 'data-native-privacy', `${preview.rows.toLocaleString('es')} filas · ${preview.columns.length} columnas · preview paginado · SHA-256 ${preview.provenance.snapshot_sha256}`))
+    panel.append(dataTable(preview.columns, preview.records, { wrapperClassName: 'native-table-wrap data-native-detail-table-scroll' }))
+  }
+  card.append(panel)
 }
 
 async function sendToProjected(container) {
@@ -410,6 +648,7 @@ function renderUpload(container) {
   form.append(fileLabel, options)
   form.addEventListener('submit', (event) => { void submitFile(container, event) })
   card.append(cardHeading, form)
+  renderPublishedModelPicker(card, container, current)
   if (current.error) card.append(feedback('error', current.error))
   else if (current.notice) card.append(feedback('success', current.notice))
   card.append(element('p', 'data-native-privacy', 'La fuente es temporal y privada. Se libera al limpiarla, por inactividad o si el servidor se reinicia.'))
@@ -468,6 +707,9 @@ function renderPreview(container) {
   if (dataset.selected_sheet) stats.append(element('span', '', `Hoja: ${dataset.selected_sheet}`))
   header.append(stats)
   card.append(header)
+  if (dataset.provenance) {
+    card.append(feedback('info', `Origen publicado: ${dataset.provenance.model_name} · versión ${dataset.provenance.model_version} · snapshot ${dataset.provenance.snapshot_sha256}. Esta sesión es una copia derivada e independiente.`))
+  }
 
   const mapping = element('div', 'data-native-mapping')
   mapping.append(element('strong', '', 'Roles detectados'))
@@ -538,6 +780,7 @@ async function restoreActiveDataset(container, accessToken, source) {
       version: source.version, company_id: source.company_id,
       selected_sheet: source.selected_sheet ?? result.selected_sheet,
       header_row: source.header_row ?? result.header_row,
+      provenance: source.provenance ?? result.provenance ?? null,
       mapping: { ...result.mapping, ...(source.mapping ?? {}) },
     }
     current.file = null

@@ -34,7 +34,7 @@ def test_arex_stream_reports_missing_server_key(monkeypatch) -> None:
         app.dependency_overrides.pop(get_current_user, None)
 
     assert response.status_code == 503
-    assert "GEMINI_API_KEY" in response.json()["detail"]
+    assert "clave personal" in response.json()["detail"]
 
 
 def test_arex_stream_delivers_gemini_chunks_as_server_sent_events(monkeypatch) -> None:
@@ -48,8 +48,9 @@ def test_arex_stream_delivers_gemini_chunks_as_server_sent_events(monkeypatch) -
         yield {"type": "text", "text": "desde Arex."}
         yield {"type": "action", "action": {"proposal_id": "proposal-test"}}
 
-    monkeypatch.setenv("GEMINI_API_KEY", "server-only-test-key")
+    monkeypatch.setattr("backend.api.routes.arex.get_user_gemini_api_key", lambda _: "server-only-test-key")
     monkeypatch.setattr(arex_routes, "stream_arex_response_with_tools", fake_stream)
+    monkeypatch.setattr(arex_routes, "company_role", lambda *_: "analista")
     monkeypatch.setattr(arex_routes, "verify_projected_company", lambda user, company_id: None)
     company_id = "11111111-1111-4111-8111-111111111111"
     client = _client_for("arex-owner")
@@ -71,8 +72,9 @@ def test_arex_stream_delivers_gemini_chunks_as_server_sent_events(monkeypatch) -
     assert events == [
         {"text": "Hola "}, {"text": "desde Arex."}, {"action": {"proposal_id": "proposal-test"}}, {"done": True},
     ]
+    assert observed.pop("context").role == "analista"
+    assert observed.pop("message").endswith("[Usuario] ¿Qué haces?")
     assert observed == {
-        "message": "¿Qué haces?",
         "history": [{"role": "user", "content": "Hola"}, {"role": "assistant", "content": "Hola."}],
         "api_key": "server-only-test-key",
         "model": "gemini-3.5-flash-lite",
@@ -122,10 +124,11 @@ def test_arex_projected_action_applies_only_after_authenticated_confirmation() -
         assert get_latest_projected_result(owner_id, None).dataframe.equals(dataframe)
         client = _client_for(owner_id)
         try:
-            response = client.post(
-                f"/api/v1/arex/actions/{proposal['proposal_id']}/apply",
-                json={"company_id": None},
-            )
+            path = f"/api/v1/arex/actions/{proposal['proposal_id']}/apply"
+            for body in ({}, {"confirmation":"wrong"}, {"automatic":True, "confirmation":proposal["proposal_id"]}):
+                assert client.post(path, json=body).status_code == 409
+                assert get_latest_projected_result(owner_id, None).dataframe.equals(dataframe)
+            response = client.post(path, json={"confirmation":proposal["proposal_id"]})
             assert response.status_code == 200
             assert get_latest_projected_result(owner_id, None).dataframe["Stock"].tolist() == [2, 10]
             later_result = create_projected_result(
@@ -191,7 +194,7 @@ def test_gemini_service_uses_web_scope_and_closes_client(monkeypatch) -> None:
 def test_arex_limits_requests_per_authenticated_user(monkeypatch) -> None:
     from backend.api.routes import arex as arex_routes
 
-    monkeypatch.setenv("GEMINI_API_KEY", "configured-test-key")
+    monkeypatch.setattr("backend.api.routes.arex.get_user_gemini_api_key", lambda _: "configured-test-key")
     monkeypatch.setattr(arex_routes, "RATE_LIMIT_REQUESTS", 1)
     arex_routes._request_times_by_user.clear()
 

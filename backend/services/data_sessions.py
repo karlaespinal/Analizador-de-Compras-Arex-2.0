@@ -85,6 +85,7 @@ class DataSession:
     pending_delete: bool = False
     import_id: str | None = None
     import_digest: bytes | None = None
+    provenance: dict | None = None
     operation_lock: RLock = field(default_factory=RLock, repr=False, compare=False)
 
 
@@ -300,6 +301,7 @@ def create_data_session(
     owner_id: str, filename: str, dataframe: pd.DataFrame, company_id: str | None = None,
     *, replace_dataset_id: str | None = None,
     import_id: str | None = None, import_digest: bytes | None = None,
+    provenance: dict | None = None,
 ) -> str:
     """Commit a validated upload under a new ID, crediting only its own previous source."""
     authorize = _scope.get()
@@ -352,6 +354,7 @@ def create_data_session(
             import_id=import_id, import_digest=import_digest,
             dataset_id=dataset_id, owner_id=owner_id, company_id=company_id,
             filename=filename, dataframe=dataframe, memory_bytes=memory_bytes,
+            provenance=provenance.copy() if provenance else None,
         )
         _sessions[dataset_id] = session
         for victim in victims:
@@ -372,7 +375,9 @@ def list_data_sessions(owner_id: str) -> list[dict]:
             _log_metrics_locked("expired", expired)
         return [
             {"dataset_id": item.dataset_id, "filename": item.filename, "import_id": item.import_id,
-             "memory_bytes": item.memory_bytes, "idle_seconds": int(monotonic() - item.last_used)}
+             "version": item.edit_version, "published": bool(item.projected_id),
+             "memory_bytes": item.memory_bytes, "idle_seconds": int(monotonic() - item.last_used),
+             **({"provenance": item.provenance.copy()} if item.provenance else {})}
             for item in _sessions.values()
             if not item.pending_delete and _matches(item, owner_id, company, enforce_company=authorize is not None)
         ]

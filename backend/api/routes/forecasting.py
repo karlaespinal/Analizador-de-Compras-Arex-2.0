@@ -1,9 +1,15 @@
 """Endpoints autenticados para búsqueda y pronóstico de ventas."""
 
-from fastapi import APIRouter, Depends, HTTPException
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Header, Query
+
+from backend.services import predictive_context, predictive_registry
+from backend.services.projected_procurement import _consumable, _source_metadata
+from backend.services.projected_settings import verify_projected_company, verify_projected_company_write
+from backend.schemas.predictive import PredictiveRequest
 
 from backend.api.routes.arex import allow_arex_request
-from backend.config import get_gemini_api_key
 from backend.services.arex_agent import providers
 from backend.schemas.forecasting import ForecastAnalysisRequest, ForecastSearchRequest
 from backend.security import get_current_user
@@ -45,7 +51,7 @@ def interpret_forecast(
     request: ForecastAnalysisRequest,
     current_user: dict[str, str] = Depends(get_current_user),
 ) -> dict:
-    targets = providers.settings(current_user["id"], get_gemini_api_key()).targets()
+    targets = providers.settings(current_user["id"]).targets()
     if not targets:
         raise HTTPException(status_code=503, detail="AREX no está configurado para interpretación.")
     if not allow_arex_request(current_user["id"]):
@@ -91,3 +97,49 @@ def interpret_forecast(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail="No se pudo completar la interpretación de AREX.") from exc
+
+
+def _published(user, company, action, write=False):
+    try:
+        if company:
+            verify = verify_projected_company_write if write else verify_projected_company
+            verify(user, company)
+        return action(user["id"], company)
+    except ValueError as exc:
+        raise HTTPException(getattr(exc, "status_code", 422), str(exc)) from exc
+
+
+@router.get("/predictive/context")
+def context(model_id: UUID, version: int, source_id: UUID, snapshot: str = Query(pattern="^[0-9a-f]{64}$"),
+            company: str | None = Header(None, alias="X-AREX-Company"), user=Depends(get_current_user)):
+    def resolve(owner, scope):
+        model = _consumable(str(model_id), version, owner, scope, snapshot)
+        source = _source_metadata(model, str(source_id))
+        return {"roles": list(predictive_context.ALIASES),
+                "suggestions": predictive_context.suggest(source, model["catalog"]),
+                "calendar": model["catalog"].get("calendar"),
+                "quality": model["published"].get("validation", {}).get("quality")}
+    return _published(user, company, resolve)
+
+
+@router.post("/predictive/preview")
+def preview(request: PredictiveRequest, company: str | None = Header(None, alias="X-AREX-Company"),
+            user=Depends(get_current_user)):
+    return _published(user, company, lambda owner, scope: predictive_context.execute(request, owner, scope, True))
+
+
+@router.post("/predictive/runs")
+def create_run(request: PredictiveRequest, company: str | None = Header(None, alias="X-AREX-Company"),
+               user=Depends(get_current_user)):
+    return _published(user, company, lambda owner, scope: predictive_registry.run(request, owner, scope), True)
+
+
+@router.get("/predictive/runs")
+def runs(model_id: UUID, version: int, offset: int = Query(0, ge=0, le=100000),
+         company: str | None = Header(None, alias="X-AREX-Company"), user=Depends(get_current_user)):
+    return _published(user, company, lambda owner, scope: predictive_registry.catalog(model_id, version, owner, scope, offset))
+
+
+@router.get("/predictive/runs/{run_id}")
+def get_run(run_id: UUID, company: str | None = Header(None, alias="X-AREX-Company"), user=Depends(get_current_user)):
+    return _published(user, company, lambda owner, scope: predictive_registry.read(run_id, owner, scope))

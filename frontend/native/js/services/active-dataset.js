@@ -63,6 +63,7 @@ export function setActiveDataset(source) {
     selected_sheet: Object.hasOwn(source, 'selected_sheet') ? source.selected_sheet : activeSource?.selected_sheet ?? null,
     header_row: Number(source.header_row ?? activeSource?.header_row) || 1,
     notice: source.notice ?? '',
+    provenance: source.provenance ? { ...source.provenance } : null,
     rows: Number(source.rows) || 0,
     columns: Array.isArray(source.columns) ? [...source.columns] : [],
     mapping: { ...(source.mapping ?? {}) },

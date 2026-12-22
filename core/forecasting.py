@@ -217,14 +217,14 @@ def _pronostico_croston(valores: np.ndarray, horizonte: int, sba: bool = False) 
     return {"predicciones": [estimacion] * horizonte, "alpha": alfa, "demanda_nivel": demanda, "intervalo": intervalo}
 
 
-def calcular_pronostico(serie, metodo: str, horizonte: int = 1, ventana: int = 12) -> dict:
-    """Pronostica de 1 a 3 periodos mensuales con uno de los métodos admitidos."""
+def calcular_pronostico(serie, metodo: str, horizonte: int = 1, ventana: int = 12, *, extended: bool = False) -> dict:
+    """Contrato mensual clásico de 1 a 3 pasos. El adaptador temporal admite hasta 90."""
     valores = _valores_serie(serie)
     try:
         periodos = int(horizonte)
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("El horizonte debe ser de 1, 2 o 3 meses.") from exc
-    if periodos not in (1, 2, 3):
+    if not 1 <= periodos <= (90 if extended else 3):
         raise ValueError("El horizonte debe ser de 1, 2 o 3 meses.")
     if np.any(valores < 0):
         raise ValueError("El histórico contiene ventas negativas; corrige esos datos antes de pronosticar.")

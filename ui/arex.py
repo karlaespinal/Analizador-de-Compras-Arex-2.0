@@ -698,7 +698,9 @@ def _bajar_al_final() -> None:
 
 
 def _boton_flotante() -> None:
-    abierto = st.session_state["arex_abierto"]
+    abierto = st.session_state.setdefault("arex_abierto", False)
+    if not abierto and not st.session_state.get("arex_saludo_visto"):
+        _globo_saludo()
     with st.container(key="arex_fab"):
         st.button(
             "Cerrar" if abierto else "Arex",
@@ -745,7 +747,14 @@ def _resalte_en_dashboard() -> None:
 
 
 # ---------------------------------------------------------------------------- punto de entrada
+_CSS_FAB = CSS
+
+
 def render() -> None:
+    if not any(st.session_state.get(key) for key in ("arex_abierto", "arex_resaltar", "arex_resaltado_card")):
+        st.markdown(_CSS_FAB, unsafe_allow_html=True)
+        _boton_flotante()
+        return
     _iniciar()
     st.markdown(CSS, unsafe_allow_html=True)
     _resalte_en_dashboard()
@@ -757,6 +766,4 @@ def render() -> None:
     abierto = st.session_state["arex_abierto"]
     if abierto:
         _panel()
-    elif not st.session_state["arex_saludo_visto"]:
-        _globo_saludo()
     _boton_flotante()

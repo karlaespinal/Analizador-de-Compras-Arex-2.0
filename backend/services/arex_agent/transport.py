@@ -33,6 +33,7 @@ class Chat:
         if provider not in ("openai", "claude"):
             raise ValueError("Proveedor desconocido.")
         self.openai = provider == "openai"
+        self.usage = {}
         self.model = model
         self.system = system
         self.messages = [*history[-8:], {"role": "user", "content": message}]
@@ -59,6 +60,7 @@ class Chat:
             body.update(messages=[{"role": "system", "content": self.system}, *self.messages],
                         max_completion_tokens=2048)
             result = _post(self.client, "https://api.openai.com/v1/chat/completions", json=body)
+            self.usage = result.get("usage") or {}
             message = result["choices"][0]["message"]
             calls = [Call(c["id"], c["function"]["name"], json.loads(c["function"]["arguments"]))
                      for c in message.get("tool_calls") or []]
@@ -66,7 +68,9 @@ class Chat:
                 self.messages.append({"role": "assistant", "tool_calls": message["tool_calls"]})
             return (message.get("content") or "").strip(), calls
         body.update(system=self.system, messages=self.messages, max_tokens=2048)
-        blocks = _post(self.client, "https://api.anthropic.com/v1/messages", json=body)["content"]
+        result = _post(self.client, "https://api.anthropic.com/v1/messages", json=body)
+        self.usage = result.get("usage") or {}
+        blocks = result["content"]
         calls = [Call(b["id"], b["name"], b["input"]) for b in blocks if b["type"] == "tool_use"]
         if calls:
             self.messages.append({"role": "assistant", "content": blocks})

@@ -17,3 +17,4 @@ class DataPreviewResponse(BaseModel):
     selected_sheet: str | None
     header_row: int
     preview_limit: int
+    provenance: dict[str, Any] | None = None

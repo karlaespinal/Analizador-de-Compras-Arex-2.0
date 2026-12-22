@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
 
 from backend.services.projected_sessions import format_date_columns
 
@@ -31,6 +32,14 @@ def _excel_value(value: Any) -> Any:
     if isinstance(value, (str, int, float, bool, date, datetime, time, Decimal)):
         return value
     return str(value)
+
+
+def _literal(sheet, value):
+    if isinstance(value, str) and value.startswith("="):
+        cell = WriteOnlyCell(sheet, value=value)
+        cell.data_type = "s"
+        return cell
+    return value
 
 
 def write_projected_xlsx(
@@ -62,14 +71,14 @@ def write_projected_xlsx(
                 continue
 
             columns = dataframe.columns[column_start:column_end]
-            sheet.append([str(column) for column in columns])
+            sheet.append([_literal(sheet, str(column)) for column in columns])
             if len(row_positions) == 0:
                 continue
 
             chunk = dataframe.iloc[row_positions, column_start:column_end]
             chunk = format_date_columns(chunk)
             for row in chunk.itertuples(index=False, name=None):
-                sheet.append([_excel_value(value) for value in row])
+                sheet.append([_literal(sheet, _excel_value(value)) for value in row])
 
     workbook.save(str(destination))
     workbook.close()

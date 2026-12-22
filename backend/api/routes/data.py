@@ -1,6 +1,7 @@
 """Endpoints del módulo Datos lineal."""
 
 import json
+from contextlib import ExitStack
 import re
 from threading import BoundedSemaphore
 from uuid import UUID
@@ -23,7 +24,7 @@ from backend.services.data_editor import (
 from backend.services.data_preview import DataPreviewError, crear_vista_previa
 from backend.services.dashboard import clear_dashboard_cache
 from backend.services.integration import delete_owner_integration_sessions
-from backend.services.projected_sessions import delete_owner_projected_results
+from backend.services.projected_sessions import delete_owner_projected_results, snapshot_projected, ProjectedResultError
 from backend.services.related_tables import delete_owner_connections
 from backend.services.data_sessions import (
     DataSessionError,
@@ -54,6 +55,7 @@ def upload_data_preview(
     file: UploadFile = File(...),
     company_id: str | None = Form(default=None),
     replace_dataset_id: str | None = Form(default=None),
+    keep_result_id: str | None = Form(default=None, max_length=64),
     import_id: UUID | None = Form(default=None),
     sheet: str | None = Form(default=None),
     header_row: int = Form(default=1, ge=1, le=50),
@@ -65,7 +67,14 @@ def upload_data_preview(
         raise HTTPException(503, "Hay dos archivos en proceso. Inténtalo de nuevo en unos segundos.")
     try:
         key = str(import_id) if import_id else None
-        with track_upload(current_user["id"], company_id, key):
+        with track_upload(current_user["id"], company_id, key), ExitStack() as pins:
+            if keep_result_id:
+                if replace_dataset_id:
+                    raise HTTPException(422, "La fuente adicional no puede reemplazar el origen.")
+                result = snapshot_projected(current_user["id"], company_id, keep_result_id)
+                for source in (result.source_dataset, result.published_dataset_id):
+                    if source:
+                        pins.enter_context(pin_data_session(source, current_user["id"], company_id=company_id))
             payload = crear_vista_previa(
                 replace_dataset_id=replace_dataset_id,
                 import_id=key,
@@ -76,7 +85,7 @@ def upload_data_preview(
                 header_row=header_row,
                 owner_id=current_user["id"],
             )
-    except (DataPreviewError, DataSessionError) as exc:
+    except (DataPreviewError, DataSessionError, ProjectedResultError) as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     finally:
         _parsers.release()
@@ -150,6 +159,7 @@ def read_data_metadata(
                 selected_sheet=None,
                 header_row=1,
                 preview_limit=100,
+                provenance=session.provenance,
             )
     except DataSessionError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc

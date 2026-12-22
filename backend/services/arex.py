@@ -56,7 +56,8 @@ def transcribe_audio(audio: bytes, mime_type: str, api_key: str, model: str) -> 
     except ImportError as exc:
         raise RuntimeError("Falta instalar google-genai en el entorno del backend.") from exc
 
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(api_key=api_key, http_options=genai.types.HttpOptions(
+        timeout=45000, retry_options=genai.types.HttpRetryOptions(attempts=1)))
     try:
         part = genai.types.Part.from_bytes(data=audio, mime_type=mime_type)
         response = client.models.generate_content(
@@ -156,8 +157,14 @@ def stream_arex_response_with_tools(
         tool = TOOLS[name]
         if not ctx.data_enabled:
             return name == "navegar"
+        if ctx.section == "proyectado" and name in {"editar_datos", "transformar_datos"}:
+            return False
         if tool.confirmation and not ctx.writable:
             return False
+        if tool.module == "business":
+            return bool(ctx.publication)
+        if ctx.publication:
+            return name == "navegar"
         if tool.module == "integration":
             return bool(ctx.integration_id)
         if tool.module == "related":
@@ -171,6 +178,8 @@ def stream_arex_response_with_tools(
     allowed = {item["name"]: item for item in AREX_TOOL_DECLARATIONS if enabled(item)}
     compatible = False
     completed = []
+    provider_seconds = 0.0
+    consumed = 0
     message = redact(message)
     history = [{**item, "content": redact(item["content"])} for item in history]
     contents = [
@@ -183,7 +192,8 @@ def stream_arex_response_with_tools(
         from google import genai
         from google.genai import types
         config = gemini.native_config(types, allowed)
-        client = genai.Client(api_key=api_key)
+        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(
+            timeout=45000, retry_options=types.HttpRetryOptions(attempts=1)))
     else:
         client = Chat(provider, api_key, model, history, message)
 
@@ -192,6 +202,7 @@ def stream_arex_response_with_tools(
             if monotonic() > plan.deadline:
                 yield {"type": "text", "text": "Se agotó el tiempo del plan. Solicita un análisis más acotado."}
                 return
+            started = monotonic()
             if provider == "gemini" and not compatible:
                 try:
                     response = client.models.generate_content(model=model, contents=contents, config=config)
@@ -213,9 +224,29 @@ def stream_arex_response_with_tools(
                     contents.append(model_content)
                 else:
                     text = (getattr(response, "text", None) or "").strip()
+            provider_seconds += monotonic() - started
+            if monotonic() > plan.deadline:
+                raise TimeoutError()
+            if len(calls) > 12 - len(plan.steps):
+                raise ValueError("Demasiadas herramientas por solicitud.")
+            if provider != "gemini":
+                usage = client.usage
+            elif not compatible:
+                meta = getattr(response, "usage_metadata", None)
+                usage = {"total_tokens": getattr(meta, "total_token_count", None)}
+            else:
+                usage = {}
+            counts = {k: v for k, v in usage.items() if type(v) is int and k in {
+                "input_tokens", "output_tokens", "prompt_tokens", "completion_tokens", "total_tokens"}}
+            if counts:
+                consumed += counts.get("total_tokens", sum(counts.values()))
+                yield {"type": "usage", "usage": counts}
+                if consumed > 64000 and calls:
+                    yield {"type": "text", "text": "Se alcanzó el presupuesto de la consulta. Reduce el alcance."}
+                    return
             if not calls:
                 if text:
-                    yield {"type": "text", "text": text}
+                    yield {"type": "text", "text": redact(text.replace(api_key, "[reservado]") if len(api_key) >= 20 else text)[:12000]}
                 elif not plan.events:
                     yield {"type": "text", "text": "AREX no recibió texto ni una consulta válida. Intenta una pregunta más concreta."}
                 yield from plan.events
@@ -223,13 +254,21 @@ def stream_arex_response_with_tools(
             parts = []
             for call in calls:
                 name = str(call.name or "")
-                args = dict(call.args or {})
                 try:
+                    if call.args is not None and not isinstance(call.args, dict):
+                        raise ValueError("Argumentos inválidos.")
+                    args = dict(call.args or {})
                     if name not in allowed:
                         raise ValueError("La herramienta requiere otra fuente o permisos.")
                     args = decode_maps(allowed[name]["parameters_json_schema"], args)
+                    if ctx.conversation_id:
+                        yield {"type": "tool", "tool": {"name": name, "state": "running"}}
                     response_data = {"result": plan.run(name, args)}
+                    if ctx.conversation_id:
+                        yield {"type": "tool", "tool": {"name": name, "state": "pending" if plan.pending else "completed"}}
                 except Exception as exc:
+                    if ctx.conversation_id:
+                        yield {"type": "tool", "tool": {"name": name if name in allowed else "desconocida", "state": "failed"}}
                     detail = "Revisa permisos, columnas, filtros, selección y versión."
                     if type(exc) is ValueError and name in TOOLS and TOOLS[name].module in {"data", "projected", "dashboard"}:
                         detail = redact(str(exc))[:250]
@@ -250,7 +289,15 @@ def stream_arex_response_with_tools(
             elif parts:
                 contents.append(types.Content(role="tool", parts=parts))
             if plan.pending:
-                yield {"type": "text", "text": "Revisa la propuesta pendiente antes de confirmar."}
+                action = plan.events[-1]["action"]
+                if action.get("module") == "projected":
+                    text = f"Propuesta de Proyectado para {action['affected_rows']} artículos."
+                    if action.get("units") is not None:
+                        text += f" Variación de compra de {action['units']:g} unidades."
+                    text += " Revisa la propuesta pendiente antes de confirmar."
+                else:
+                    text = "Revisa la propuesta pendiente antes de confirmar."
+                yield {"type": "text", "text": text}
                 yield from plan.events
                 return
         yield {"type": "text", "text": "Se alcanzó el límite del plan. Divide la solicitud."}
@@ -260,6 +307,8 @@ def stream_arex_response_with_tools(
             raise RuntimeError("Se interrumpió el plan de AREX.") from exc
         raise
     finally:
+        ctx.provider_ms += round(provider_seconds * 1000, 2)
+        ctx.reported_usage += consumed
         try:
             client.close()
         except Exception:

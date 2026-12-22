@@ -14,11 +14,17 @@ export function getActiveCompanyId() {
 }
 
 export function setActiveCompanyId(companyId) {
+  const previous = getActiveCompanyId()
+  const next = companyId?.trim() || null
   try {
-    if (companyId) window.sessionStorage.setItem(storageKey, companyId)
+    if (next) window.sessionStorage.setItem(storageKey, next)
     else window.sessionStorage.removeItem(storageKey)
   } catch {
     // El contexto de empresa permanece activo en la vista aunque el almacenamiento esté restringido.
   }
-  return companyId || null
+  if (previous !== next && typeof window !== 'undefined') {
+    const change = new CustomEvent('arex:active-company-changed', { detail: { companyId: next } })
+    window.dispatchEvent(change)
+  }
+  return next
 }

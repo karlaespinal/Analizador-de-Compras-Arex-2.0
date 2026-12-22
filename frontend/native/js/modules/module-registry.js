@@ -7,10 +7,13 @@ import { disposeLive, renderLive } from './live.js'
 import { disposeProjected, renderProjected } from './projected.js?v=20261214-xlsx-download'
 import { disposeSellers, renderSellers } from './sellers.js'
 import { disposeReports, renderReports } from './reports.js'
-import { disposeConfigurations, renderConfigurations } from './configurations.js?v=20261214-arex-gemini'
+import { disposeConfigurations, renderConfigurations } from './configurations.js?v=20261217-arex-status-stability'
+import { disposeConsolidation, renderConsolidation } from './consolidation.js?v=20261220-phase61-mdm'
+import { disposeCompanies, renderCompanies } from './companies.js?v=20261218-company-admin'
 
 const modules = new Map([
   ['datos-lineal', { render: renderDataLineal, dispose: disposeDataLineal }],
+  ['consolidacion-datos', { render: renderConsolidation, dispose: disposeConsolidation }],
   ['edicion-datos', { render: renderDataEditor, dispose: disposeDataEditor }],
   ['integracion-datos', { render: renderIntegration, dispose: disposeIntegration }],
   ['tablas-relacionadas', { render: renderRelatedTables, dispose: disposeRelatedTables }],
@@ -20,6 +23,7 @@ const modules = new Map([
   ['vendedores', { render: renderSellers, dispose: disposeSellers }],
   ['reportes', { render: renderReports, dispose: disposeReports }],
   ['configuraciones', { render: renderConfigurations, dispose: disposeConfigurations }],
+  ['usuarios', { render: renderCompanies, dispose: disposeCompanies }],
 ])
 
 export function renderNativeModule(route, container, context) {

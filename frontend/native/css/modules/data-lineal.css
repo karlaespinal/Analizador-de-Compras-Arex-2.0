@@ -76,3 +76,15 @@
 .data-native-sources { margin-top: 12px; }
 .data-native-source-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .data-native-source-row .data-native-privacy { min-width: 0; margin: 0; font-size: .714286rem; overflow-wrap: anywhere; }
+.data-native-registry { display: grid; min-width: 0; gap: 9px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.data-native-registry .data-native-card-heading { margin: 0; }
+.data-native-registry .data-native-card-heading h2 { font-size: .78rem; }
+.data-native-registry .data-native-card-heading p { max-width: 620px; line-height: 1.5; }
+.data-native-registry-filters { flex-wrap: wrap; align-items: end; }
+.data-native-registry-filters .native-field { min-width: min(100%, 180px); flex: 1 1 180px; }
+.data-native-registry .native-table-wrap { max-height: 280px; }
+.data-native-registry .native-data-table { max-width: 100%; }
+@media (max-width: 680px) {
+  .data-native-registry-filters .native-field { min-width: 100%; }
+  .data-native-registry-filters .data-native-button { flex: 1 1 100%; }
+}

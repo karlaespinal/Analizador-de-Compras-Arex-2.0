@@ -4,7 +4,10 @@ import { environment, proxy } from './proxy.js'
 
 test('only allowlisted strings reach the container', () => {
   assert.deepEqual(environment({SUPABASE_URL:'ok', SUPABASE_SERVICE_ROLE_KEY:'private',
-    AREX:{}, AREX_CORS_ORIGINS:'*'}), {SUPABASE_URL:'ok'})
+    AREX_AGENT_DATABASE_URL:'postgresql://private', AREX_AGENT_REQUIRE_DATABASE:'1',
+    AREX:{}, AREX_CORS_ORIGINS:'*'}), {
+    SUPABASE_URL:'ok', AREX_AGENT_DATABASE_URL:'postgresql://private', AREX_AGENT_REQUIRE_DATABASE:'1',
+  })
 })
 
 test('single target, multipart bytes, query, auth and incremental SSE', async () => {
@@ -50,4 +53,21 @@ test('upstream errors do not leak details', async () => {
   const response = await proxy(new Request('https://example.org/'), {})
   assert.equal(response.status, 503)
   assert.match(response.headers.get('cache-control'), /no-store/)
+})
+
+test('replicas keep affinity on token refresh and require shared storage', async () => {
+  const {routeReplica, replicaNames} = await import('./proxy.js')
+  assert.throws(() => replicaNames({AREX_REPLICAS: 2}))
+  const env = {AREX_REPLICAS: '4', AREX_AGENT_DATABASE_URL: 'local'}
+  const request = (sub, exp) => new Request('https://local.invalid/api/v1/arex/history', {
+    headers: { authorization: 'Bearer header.' + Buffer.from(JSON.stringify({sub, exp})).toString('base64url') + '.test' },
+  })
+  const destinations = new Set()
+  for (let i = 0; i < 30; i++) {
+    const sub = '00000000-0000-0000-0000-' + String(i).padStart(12, '0')
+    const replica = await routeReplica(request(sub, 1), env)
+    assert.equal(await routeReplica(request(sub, 2), env), replica)
+    destinations.add(replica)
+  }
+  assert.equal(destinations.size, 4)
 })

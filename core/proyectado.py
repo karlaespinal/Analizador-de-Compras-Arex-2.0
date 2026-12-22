@@ -68,6 +68,8 @@ def _datos_representante(datos: pd.DataFrame, mapeo: dict, cfg: dict,
     if cfg.get("abc_base") == "Rentabilidad":
         margen = (datos["Precio de venta"] - datos["Costo unitario"]).clip(lower=0)
         valor_abc = margen * ventas
+        if "Aviso ABC" in datos:
+            datos["Aviso ABC"] = ""
         if (datos["Precio de venta"] <= 0).all():
             valor_abc = ventas
     calculada = _abc(valor_abc).astype("object")
@@ -215,6 +217,11 @@ def calcular_sugerido(datos: pd.DataFrame, cfg: dict, stock_fisico: pd.Series,
 
     posicion_inventario = datos["Disponibilidad proyectada"]
     necesidad = (objetivo - posicion_inventario).clip(lower=0)
+    if cfg.get("explicar_abastecimiento"):
+        datos["Demanda durante plazo"] = demanda_lead
+        datos["Seguridad porcentual (unidades)"] = seguridad_porcentual
+        datos["Seguridad estadística (unidades)"] = seguridad_estadistica
+        datos["Objetivo de inventario"] = objetivo
     datos["Necesidad antes de múltiplos"] = necesidad
     datos["Sugerido de compra"] = ajustar_lote_pedido(datos, cfg, necesidad)
 
@@ -352,6 +359,12 @@ def calcular_proyectado(df: pd.DataFrame, mapeo: dict, cfg: dict) -> pd.DataFram
     if consolidar_equivalentes:
         datos = _consolidar_equivalencias(datos, mapeo, cfg, ventas_cols, suma_cols)
 
+    return recalcular_detalle(datos, mapeo, cfg, ventas_cols)
+
+
+def recalcular_detalle(datos, mapeo, cfg, ventas_cols):
+    """Actualiza indicadores sobre artículos ya agrupados, sin volver a sumar existencias."""
+    meses_historico = normalizar_meses_historico(cfg.get("hist"))
     if ventas_cols:
         matriz = datos[ventas_cols].apply(pd.to_numeric, errors="coerce").fillna(0).clip(lower=0)
         datos["Unidades vendidas histórico"] = matriz.sum(axis=1)
@@ -370,6 +383,10 @@ def calcular_proyectado(df: pd.DataFrame, mapeo: dict, cfg: dict) -> pd.DataFram
         datos["Tendencia"] = "Sin datos"
         datos["Tendencia (%)"] = 0.0
         datos["Comentario de tendencia"] = "No hay columnas M.12…M.1 para comparar la tendencia de ventas."
+    if cfg.get("demanda_publicada"):
+        # Mantiene variabilidad, tendencia, ABC, efectividad y seguridad del historial.
+        datos["Demanda base antes del pronóstico"] = demanda_mensual if ventas_cols or mapeo.get("venta_prom") else np.nan
+        demanda_mensual = datos["Demanda predictiva mensual"]
     datos["Venta promedio mensual"] = pd.Series(demanda_mensual, index=datos.index).fillna(0)
     datos["Desviación estándar"] = pd.Series(desviacion, index=datos.index).fillna(0)
 

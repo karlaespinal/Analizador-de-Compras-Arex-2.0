@@ -1,0 +1,76 @@
+# AREX Procurement Intelligence · Fase 7.3
+
+## Auditoría previa del motor
+
+Se conserva core/proyectado.py. calcular_proyectado agrupa por Código y conserva el primer valor de atributos y la menor llegada. La equivalencia comercial opcional del flujo tradicional no acredita identidad maestra. resolver_columnas_venta ordena M12 → M1 (antiguo a reciente). El motor toma las primeras hist columnas, incluso si hay más meses. Para una ventana reciente se debe acotar el rango antes de calcular. Convierte nulos y netos negativos en cero. recalcular_detalle usa media mensual, desviación muestral y porcentaje de períodos positivos. Sin meses prioriza predicción positiva sobre promedio y calcula efectividad sobre el promedio. ABC usa ventas, margen o clasificación de origen.
+
+Con media D, plazo L en días, desviación s, seguridad p en porcentaje y cuantil normal z del servicio, el objetivo es D + D·L/30·(1+p/100) + s·z·√(L/30). Aplica piso si el físico está bajo y techo positivo si está habilitado. Disponibilidad = stock + tránsito una vez + pendiente de despacho entrante habilitado. Compras abiertas es informativa. El pendiente suma y no representa reservas de clientes. transito_en_stock cambia el stock considerado. Necesidad = máximo entre cero y objetivo menos disponibilidad. Para necesidad positiva ajustar_lote_pedido aplica el mínimo y redondea hacia arriba al múltiplo, con prioridad de valores positivos del proveedor sobre los globales. Ventas Bajas con stock elevado y sin stock bajo inhibe la recomendación. Baja efectividad solicita revisión. El máximo puede superarse por redondeo y su estado se evalúa incluso con usar_maximo desactivado. No se altera este comportamiento. El horizonte de reposición es un mes más el plazo, hist controla el pasado.
+
+## Arquitectura y uso
+
+En el frontend nativo, Proyectado permite usar Excel importado por Datos Lineal, la conexión SQL existente o un modelo publicado. Seleccionar una versión y su fuente de inventario o un resultado derivado incluido en el snapshot. Revisar mapeos, agregar fuentes complementarias si se necesitan, definir corte y unidades en los controles de planificación y verificar el diagnóstico antes de calcular. Proyectado publica un resultado temporal independiente para los módulos existentes. Guardar revisión crea una copia persistente explícita.
+
+- Model Registry conserva artefactos y valida integridad de contenido y manifiesto. El contexto común de consumo de Dashboard verifica ámbito, modelo publicado o desactualizado, versión y hash. El selector no recibe registros. Los roles semánticos sugieren correspondencias con evidencia de nombre, tipo y catálogo. Se requiere selección humana y validación de datos. No se ejecutan expresiones arbitrarias de medidas.
+- projected_procurement.py controla el acceso, los snapshots y los límites. procurement_context.py proyecta las columnas seleccionadas, verifica granos y agrega hechos por separado antes de combinarlos. Usa el cupo de consultas de Analytical Engine. No delega las reglas de inventario en joins analíticos genéricos. Se conserva el mecanismo de lectura de artefactos completos de Registry para verificar la huella antes de proyectar en memoria.
+- projected.py mantiene el motor común. En modelos agrega evidencia de demanda durante plazo, seguridades y objetivo a partir de las variables de calcular_sugerido. El indicador de riesgo compara cobertura proyectada en días con el plazo, sin prometer un quiebre. Exceso compara posición con máximo positivo. Sin demanda positiva no se estima cobertura. La inversión sugerida requiere moneda y unidad configuradas y costo positivo en todos los artículos. Los grupos de mayor sugerencia muestran hasta diez totales por proveedor, marca o familia. No se convierten divisas ni unidades.
+- Las vistas conservan búsqueda, filtros, orden, edición y exportación. El detalle explica cada propuesta y permite editar la cantidad con motivo, aprobación y revisión esperada. El mismo servicio de edición aplica las restricciones del lote. Se conserva el sugerido original junto a cantidad manual, ajustada, diferencia y motivo. La acción no emite órdenes.
+
+## Contratos HTTP
+
+Bajo /api/v1/projected, con Bearer y X-AREX-Company en ámbito empresarial, GET published-models acepta search, offset y limit. GET published-models/{id}/versions y GET published-models/{id}/versions/{version} devuelven versiones y contexto. Las rutas sources/{source_id}/mapping-suggestions y preview bajo esa versión reciben expected_snapshot_sha256. El máximo de vista previa es 100 filas. GET/PUT settings usa la clave de modelo, versión, fuente y huella en preferencias del usuario por empresa.
+
+POST validate y calculate comparten source_type=published_model, company_id, model_id, model_version, source_id, expected_snapshot_sha256, mapping y config. mapping asocia rol a encabezado literal. config.feeds asocia cada rol auxiliar a un objeto con source_id y fields (rol a encabezado). Cada fuente pertenece al mismo snapshot y se asigna una vez. Los mapeos del motor son nombres normalizados de roles. El contrato original permanece en la procedencia. validate puede devolver valid=false con missing_required o un error 4xx de integridad. Las advertencias requieren confirmar_diagnostico=true al calcular. Granularidad repetida, ventas ausentes y stock nulo requieren además sus confirmaciones específicas. Cambiar factor_demanda simula niveles de demanda sobre copias y conserva los valores base. No entrena un modelo.
+
+| Grano | Contrato |
+| --- | --- |
+| Inventario | codigo textual exacto y stock disponible. fecha_snapshot y almacen cuando procedan. fisico, reservado, comprometido y valor_inventario son informativos. No se sustraen reservas por segunda vez. |
+| Artículos | codigo único. Opcionales descripcion, numero_interno, maestro, identidad, marca, familia, categoria, proveedor, costo, moneda, leadtime en días, minimo, maximo y restricciones del proveedor. |
+| Proveedores | proveedor único y nombre. Puede aportar leadtime, min_pedido_proveedor y multiplo_proveedor si no se asignaron en otro origen. |
+| Ventas | codigo, fecha ISO y cantidad. Opcionales tipo (venta o devolución) y almacen. Alternativamente M12 a M1 o venta_prom o prediccion publicada en la base. |
+| Órdenes | codigo, orden y linea textuales, ordenada, recibida, estado. Opcionales pendiente, proveedor, almacen, fecha_pedido y fecha_llegada. |
+| Envíos | orden, linea, codigo y transito como saldo en viaje por línea. Opcionales proveedor y almacen. |
+
+El contrato combinado requiere agrupar, unidad y fecha_corte. Una selección de almacenes se aplica a los hechos antes de agregar y exige almacén en cada hecho. Un almacén permite un escenario separado. Sin selección se consolidan ubicaciones. Se validan claves exactas, cardinalidad, atributos contradictorios y compatibilidad de unidades declaradas. No se generan filas ficticias. El ámbito autorizado es el de la publicación. No existe una ACL adicional por almacén en este adaptador.
+
+## Integridad empresarial
+
+- Las publicaciones MDM identificadas requieren la referencia validada en la versión. Se aceptan registros activos del dominio publicado, conservando master_id, revisión y procedencia de atributos. Un catálogo convencional con maestro exige identidad confirmada. Se rechazan ambigüedades y códigos huérfanos. Ni candidatos ni equivalencias comerciales se fusionan. Los códigos permanecen textuales con sus ceros, prefijos y sufijos.
+- Se selecciona la última foto hasta el corte por clave o una foto exacta. Duplicados simultáneos, distintas fechas entre ubicaciones, ausencia de entidades y múltiples fotos en el día exacto bloquean. Las combinaciones requieren inventario al corte cuando está fechado. Para fuentes sin fecha se debe verificar el corte del saldo externamente.
+- En transacciones se suman netos por código y mes UTC dentro del histórico hasta el corte inclusive. M1 corresponde al mes de corte. El mes en curso se advierte si está incompleto. Se cuentan devoluciones y netos negativos y se conserva el neto previo al recorte heredado. Los ceros informados se distinguen de períodos sin observación. No se deduce la fecha de alta de un producto de su primera venta. Un historial corto requiere revisión, sin imputación predictiva.
+- Saldo abierto = ordenada menos recibida. Las canceladas aportan cero. Las cerradas deben estar recibidas y el pendiente declarado debe concordar. Una única línea de envío debe tener una orden compatible y no exceder el saldo. Se asigna al pendiente entrante solo el saldo que no viaja. Al deshabilitar usar_pendiente se ignora esa fracción. Las recepciones no se vuelven a incorporar. Los envíos parciales múltiples deben consolidarse previamente. No hay inferencia de correspondencias difusas ni conciliación con movimientos contables externos.
+
+## Revisiones y aislamiento
+
+POST results/{id}/adjust admite revision, code, quantity, reason y confirmed=true. POST results/{id}/plans?revision=N guarda una copia privada del resultado. GET plans?model_id=... devuelve 25 cabeceras por página y GET plans/{id}?offset=... entrega 50 registros. compare admite un resultado en memoria del mismo modelo, propietario, ámbito y unidad para contrastar por código stock, posición, demanda y sugerido. El nuevo cálculo se solicita seleccionando explícitamente la versión y revisando sus mapeos. No actualiza la copia guardada.
+
+La migración local 20261221000300_procurement_plans.sql crea una tabla con RLS, FK compuesta, revisión única por resultado y permisos de lectura e inserción para runtime. Solo el actor propietario puede leer, con membresía vigente. Escritura personal o de administrador de empresa y analista. Los resultados se guardan en JSONB (máximo 16 MiB en la aplicación) con parámetros, responsable, versión, hash y fecha. Se eliminan en cascada al eliminar el modelo o propietario. Esta persistencia no sustituye un archivo legal independiente. Las sesiones usan el LRU existente y revisión optimista. Máximos de fuente de 250 000 filas, 500 columnas y presupuesto combinado de 128 MiB de DataFrames de entrada. Los resultados interactivos publicados se paginan hasta 500 filas. El presupuesto no limita el pico total de deserialización y copias temporales.
+
+## Contratos futuros, sin ejecución
+
+Para 7.4, una serie histórica autorizada deberá identificar ámbito, modelo, versión, hash, fuente, clave de artículo, marca, familia, almacén, inicio y fin del período, corte, cantidad neta, unidad, completitud y estado de información. Las agregaciones por marca o familia requieren pertenencia válida para cada período. La salida estimada deberá añadir identificador y versión del método, fecha de generación, horizonte de 30, 60 o 90 días y clase de demanda estimada. Se conservará separada de la observada. Solo una conversión explícita a la granularidad del motor podrá alimentar Proyectado.
+
+Para 7.5 se prevén consultas paginadas de planes, prioridades, explicación de una línea, riesgos, comparación de escenarios y presentación de resultados. Los argumentos incluirán plan, revisión esperada, filtros y claves de artículo. El servidor resolverá actor, ámbito y permisos, conservará procedencia y devolverá valores ya calculados. Proponer un ajuste devolverá un borrador con motivo y diferencia. La confirmación humana deberá revalidar revisión y permisos antes de aplicar. Sin SQL libre, escritura de publicaciones ni transacciones comerciales.
+
+## Certificación local y rendimiento
+
+Se ejecutó con Python del entorno backend/tests/.venv-duckdb-eval, PYTHON_DOTENV_DISABLED=1, credenciales sintéticas, Docker Desktop local y Node. No se consumieron credenciales de producción. El preflight de 7.2 sigue activo. Se rechazan además parámetros de DSN que puedan redirigir conexiones. En Chromium se bloquearon todos los orígenes salvo FastAPI en 127.0.0.1 puerto 18011. La sesión proviene de Auth local en 54321 y PostgreSQL usa 54322. No se usan recursos de terceros para el montaje del módulo.
+
+| Verificación | Resultado |
+| --- | --- |
+| pytest, archivos test_projected*, test_local_preflight, test_model_registry, test_dashboard_intelligence y test_proyectado_equivalencias | 81 aprobadas en 15,31 s. Advertencia de obsolescencia de TestClient |
+| node --test frontend/native/tests/*.test.mjs | 40 aprobadas en 567 ms |
+| python -m backend.tests.procurement_local_certification | PostgreSQL y Chromium aprobados, dos empresas nuevas eliminadas, cuenta, rol, proyecto, modelos y artefactos sintéticos limpiados |
+| HTTP local calculate sobre dos artículos de una fuente | v1 263 ms y v2 239 ms |
+| HTTP local calculate con seis fuentes, un artículo, dos almacenes y tres meses | 912 ms |
+| Adaptación y cálculo en memoria, escenario sintético con devolución | 165,8 ms |
+
+Son observaciones individuales, sin percentiles ni extrapolación a volumen empresarial. En la prueba de seis fuentes se excluye una foto previa de 99, quedan 2 + 3 unidades y una orden de 11 con 4 recibidas y 5 viajando. El saldo fuera de tránsito es 2 y la disponibilidad 12. Con media 30, desviación cero, plazo 10 días y seguridad del 20 %, el objetivo independiente es 42 y la necesidad 30. El mínimo de 40 y múltiplo 6 producen 42. El ajuste manual de 43 da 48. Se comprobaron las tres cantidades al reiniciar. Se contrastaron valores con una tabla plana tradicional admitiendo tipos entero y flotante equivalentes.
+
+La prueba recorre los endpoints de Consolidación y Registry, publicación de dos versiones, permanencia de la huella previa, ajuste, conflicto de revisión, aislamiento de otra empresa y del ámbito personal y comparación. En Chromium se monta el módulo nativo con sesión autenticada en un documento local mínimo y se selecciona una fuente, calcula, ajusta y guarda. No cubre el formulario de login ni toda la aplicación. Las pruebas negativas cubren identidades pendientes, equivalencia comercial, unidades, fechas, falta de histórico, códigos huérfanos, pedidos duplicados, cancelaciones y saldos incompatibles. Los registros maestros se verificaron con fixtures del contrato de publicación, sin ejecutar el ciclo completo de creación y aprobación MDM.
+
+## Limitaciones pendientes
+
+- Se soportan dimensiones con clave exacta y medidas materializadas. No se evalúan medidas calculadas del catálogo ni se resuelven relaciones arbitrarias de muchos a muchos. Los auxiliares requieren mapeo manual. La validación se detiene en el primer error de integridad. Los totales de diagnóstico se completan al superar esos bloqueos.
+- Los filtros y resúmenes de resultados por familia y marca no sustituyen una matriz temporal interactiva de demanda. El cálculo se hace por artículo. La selección por almacén filtra antes de consolidar. No se asigna demanda sin sucursal entre almacenes.
+- La fecha de alta y la cobertura de captura no se infieren. La ausencia de ventas no demuestra que el artículo sea nuevo. Sin fecha de corte las columnas mensuales solo admiten fechas relativas. El plazo de reposición continúa definido por el motor.
+- Las comparaciones muestran los códigos de la página guardada y no enumeran nuevas altas en la otra versión. No se certificaron carga concurrente alta, matriz completa de roles, todos los temas visuales ni instalaciones remotas.

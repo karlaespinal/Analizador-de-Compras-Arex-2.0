@@ -19,6 +19,7 @@
 .nav-link:hover { background: var(--surface-soft); color: var(--text-strong); }
 .nav-link--active { background: var(--accent-soft); color: var(--accent-dark); font-weight: 700; }
 .nav-link--active::before { color: var(--accent); content: "◆"; font-size: 0.571429rem; }
+.nav-link[href="#/consolidacion-datos"]::before, .nav-link--active[href="#/consolidacion-datos"]::before { color: var(--accent); content: "▤"; font-size: 0.928571rem; }
 .sidebar-footer { padding: 11px 8px 0; border-top: 1px solid var(--line); }
 .connection-indicator { display: flex; align-items: center; gap: 7px; color: var(--muted-strong); font-size: 0.642857rem; }
 .connection-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }

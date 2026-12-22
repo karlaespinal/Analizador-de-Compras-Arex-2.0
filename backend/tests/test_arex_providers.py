@@ -129,7 +129,7 @@ def test_no_retry_after_tool(session):
 
 def test_adding_key_keeps_active_provider_and_fallback_off(session, monkeypatch):
     client, user, requests, responses = session
-    monkeypatch.setenv("ANTHROPIC_API_KEY", CLAUDE)
+    providers.save_key(user["id"], "claude", CLAUDE, "")
     providers.save_key(user["id"], "openai", OPEN, "")
     config = client.get(BASE + "/configuration").json()
     assert config["provider"] == "claude" and config["fallback"] is None

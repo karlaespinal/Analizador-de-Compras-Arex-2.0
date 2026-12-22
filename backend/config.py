@@ -22,6 +22,15 @@ def get_allowed_origins() -> list[str]:
     return [origin.strip().rstrip("/") for origin in raw_origins.split(",") if origin.strip()]
 
 
+def get_analytics_max_concurrent_queries() -> int:
+    """Límite interactivo por proceso; no se comparte entre workers Uvicorn."""
+    try:
+        value = int(os.getenv("AREX_ANALYTICS_MAX_CONCURRENT_QUERIES", "2"))
+    except ValueError:
+        return 2
+    return value if 1 <= value <= 4 else 2
+
+
 def get_supabase_credentials() -> tuple[str, str] | None:
     """Devuelve la URL y la clave pública requeridas para validar tokens de Supabase."""
     url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")

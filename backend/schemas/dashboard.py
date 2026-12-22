@@ -15,7 +15,8 @@ class DashboardAnalysisRequest(BaseModel):
     dataset_id: str = Field(min_length=1, max_length=64)
     mapping: dict[str, str | None] = Field(default_factory=dict)
     granularity: Literal["Diaria", "Mensual", "Anual"] = "Mensual"
-    filters: dict[str, str] = Field(default_factory=dict, max_length=10)
+    sales_months: int | None = Field(None, ge=1, le=120, strict=True)
+    filters: dict[str, str | list[str]] = Field(default_factory=dict, max_length=10)
     include_transit: bool = False
 
     @field_validator("mapping")

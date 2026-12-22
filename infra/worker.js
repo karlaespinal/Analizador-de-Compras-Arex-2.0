@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers'
-import { environment, proxy, singleton } from './proxy.js'
+import { environment, proxy, replicaNames } from './proxy.js'
 
 export class ArexContainer extends DurableObject {
   get runtime() { return this.ctx.container }
@@ -32,7 +32,7 @@ export class ArexContainer extends DurableObject {
   }
 
   async fetch(request) {
-    if (!this.ctx.id.equals(this.env.AREX.idFromName(singleton))) {
+    if (!replicaNames(this.env).some(name => this.ctx.id.equals(this.env.AREX.idFromName(name)))) {
       return new Response(null, { status: 403 })
     }
     const container = this.runtime

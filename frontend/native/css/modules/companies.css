@@ -1,0 +1,55 @@
+.company-panel, .company-summary-section { margin: 0 0 19px; padding: 19px; border: 1px solid var(--line); border-radius: 13px; background: var(--surface); box-shadow: var(--shadow-card); }
+.company-panel-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 15px; }
+.company-panel-header h2, .company-section-title { margin: 0; color: var(--text-strong); font-size: 1rem; }
+.company-panel-header p { margin: 5px 0 0; color: var(--muted-strong); font-size: .7rem; line-height: 1.55; }
+.company-panel-kicker { color: var(--muted); font-size: .62rem; font-weight: 700; }
+.company-membership-list { display: grid; gap: 9px; }
+.company-membership { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(160px, .75fr) auto; align-items: center; gap: 14px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+.company-membership--active { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: var(--accent-soft); }
+.company-membership-identity, .company-membership-meta { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 8px; }
+.company-membership-identity { flex-direction: column; align-items: flex-start; gap: 3px; }
+.company-membership-identity strong { overflow: hidden; max-width: 100%; color: var(--text-strong); font-size: .76rem; text-overflow: ellipsis; white-space: nowrap; }
+.company-membership-identity small { color: var(--muted); font-size: .62rem; }
+.company-role-badge, .company-status { display: inline-flex; align-items: center; padding: 4px 8px; border-radius: 999px; background: var(--surface-soft); color: var(--muted-strong); font-size: .59rem; font-weight: 650; white-space: nowrap; }
+.company-status--active { background: var(--success-soft); color: var(--success); }
+.company-status--inactive { background: var(--warning-soft); color: var(--warning); }
+.company-button--primary { border-color: var(--accent); background: var(--accent); color: #fff; }
+.company-button--primary:hover:not(:disabled) { border-color: var(--accent-dark); background: var(--accent-dark); color: #fff; }
+.company-summary-section { padding: 0; border: 0; background: transparent; box-shadow: none; }
+.company-section-title { margin: 0 0 11px; }
+.company-summary-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.company-summary-card { display: grid; min-height: 95px; align-content: space-between; gap: 8px; padding: 14px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); box-shadow: var(--shadow-card); }
+.company-summary-label { color: var(--muted-strong); font-size: .64rem; }
+.company-summary-value { overflow: hidden; color: var(--text-strong); font-size: clamp(.9rem, 1.3vw, 1.2rem); text-overflow: ellipsis; white-space: nowrap; }
+.company-summary-note { color: var(--muted); font-size: .58rem; }
+.company-management { margin-top: 21px; }
+.company-member-tools { display: flex; justify-content: flex-end; margin-bottom: 10px; }
+.company-member-tools input { width: min(100%, 300px); min-height: 36px; padding: 7px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; font-size: .66rem; }
+.company-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+.company-members-table { width: 100%; border-collapse: collapse; font-size: .65rem; text-align: left; }
+.company-members-table th { padding: 10px; background: var(--surface-soft); color: var(--muted-strong); font-size: .59rem; font-weight: 700; white-space: nowrap; }
+.company-members-table td { min-width: 90px; padding: 9px 10px; border-top: 1px solid var(--line); color: var(--text); vertical-align: middle; }
+.company-members-table select { max-width: 190px; min-height: 32px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface); color: var(--text); font: inherit; font-size: .6rem; }
+.company-member-name { min-width: 130px !important; color: var(--text-strong) !important; font-weight: 650; }
+.company-member-email { min-width: 150px !important; }
+.company-member-actions { min-width: 165px !important; }
+.company-table-action { min-height: 29px; margin: 2px 3px 2px 0; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--muted-strong); cursor: pointer; font: inherit; font-size: .58rem; }
+.company-table-action:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.company-table-action:disabled { cursor: not-allowed; opacity: .5; }
+.company-table-empty { padding: 23px !important; color: var(--muted) !important; text-align: center; }
+.company-table-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 10px; color: var(--muted); font-size: .61rem; }
+.company-pagination { display: flex; align-items: center; gap: 7px; }
+.company-add-member { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.company-add-member h3 { margin: 0; color: var(--text-strong); font-size: .82rem; }
+.company-add-member > p { max-width: 700px; margin: 6px 0 12px; color: var(--muted-strong); font-size: .63rem; line-height: 1.6; }
+.company-add-form { display: grid; grid-template-columns: minmax(180px, 1.2fr) minmax(170px, .8fr) auto; align-items: end; gap: 11px; }
+.company-add-form .native-field { margin: 0; }
+.company-add-form .native-field > span { color: var(--muted-strong); font-size: .6rem; }
+.company-add-form input, .company-add-form select { min-height: 36px; padding: 7px 9px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; font-size: .65rem; }
+.company-confirm-dialog { width: min(440px, calc(100vw - 32px)); padding: 22px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--text); box-shadow: 0 24px 70px rgba(0, 0, 0, .24); }
+.company-confirm-dialog::backdrop { background: rgba(15, 23, 42, .55); backdrop-filter: blur(2px); }
+.company-confirm-dialog h2 { margin: 0; color: var(--text-strong); font-size: .95rem; }
+.company-confirm-dialog p { margin: 10px 0 18px; color: var(--muted-strong); font-size: .7rem; line-height: 1.6; }
+.company-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+@media (max-width: 760px) { .company-membership { grid-template-columns: minmax(0, 1fr) auto; } .company-membership-meta { grid-column: 1; } .company-membership > button { grid-column: 2; grid-row: 1 / span 2; } .company-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .company-add-form { grid-template-columns: 1fr 1fr; } .company-add-form button { grid-column: 1 / -1; } }
+@media (max-width: 520px) { .company-panel { padding: 14px; } .company-membership { grid-template-columns: 1fr; } .company-membership-meta, .company-membership > button { grid-column: 1; grid-row: auto; } .company-membership > button { justify-self: start; } .company-summary-grid { grid-template-columns: 1fr 1fr; gap: 7px; } .company-summary-card { min-height: 82px; padding: 10px; } .company-add-form { grid-template-columns: 1fr; } .company-add-form button { grid-column: 1; } .company-table-footer { align-items: flex-start; flex-direction: column; } }

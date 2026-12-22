@@ -90,7 +90,12 @@ export function requestView(ui) {
     emit('filters-changed', ui)
     return true
   }
+  if (ui?.chart != null && (ui.route !== 'dashboard' || typeof ui.chart !== 'string'
+    || !ui.chart || ui.chart.length > 256 || !ui.dataset_id)) return false
+  if (ui?.version != null && (getDashboardDataset()?.version ?? 0) !== ui.version) return false
   if (ui?.type === 'forecast') {
+    if (![1, 2, 3].includes(ui.horizon) || ![3, 6, 12].includes(ui.window)
+      || !ui.result || ui.result.dataset_id !== ui.dataset_id || ui.result.horizon !== ui.horizon) return false
     if (getDashboardDataset()?.dataset_id !== ui.dataset_id || !['codigo', 'familia', 'marca'].includes(ui.level)
       || typeof ui.selection !== 'string' || !ui.selection.length || ui.selection.length > 256) return false
     destination = { tab: 'ventas', forecast: ui }
@@ -100,7 +105,9 @@ export function requestView(ui) {
   if (ui?.type !== 'navigate' || !routes.has(ui.route) || (ui.tab && !tabs.has(ui.tab))) return false
   if (ui.filters !== undefined) {
     if (ui.route !== 'dashboard' || !ui.filters || Array.isArray(ui.filters) || typeof ui.filters !== 'object'
-      || Object.entries(ui.filters).some(([key, value]) => typeof value !== 'string' || value.length > 256 || key.length > 256)) return false
+      || Object.entries(ui.filters).some(([key, value]) => key.length > 256 ||
+        (Array.isArray(value) ? value.length > 10 || value.some(v => typeof v !== 'string' || v.length > 256)
+          : typeof value !== 'string' || value.length > 256))) return false
     if (getDashboardDataset()?.dataset_id !== ui.dataset_id) return false
     emit('filters-changed', ui.filters)
   }

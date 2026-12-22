@@ -58,6 +58,23 @@ def verify_projected_company(user: dict[str, str], company_id: str) -> None:
     _verify_company(client, company_id)
 
 
+def verify_projected_company_write(user: dict[str, str], company_id: str) -> None:
+    """Permite escritura consolidada solo a administradores y analistas autenticados."""
+    client = _client_for_user(user.get("access_token"))
+    _verify_company(client, company_id)
+    memberships = _data(
+        client.table("empresa_usuarios")
+        .select("roles!inner(codigo)")
+        .eq("empresa_id", company_id)
+        .eq("usuario_id", user["id"])
+        .eq("activo", True)
+        .limit(1)
+    )
+    role = memberships[0].get("roles", {}).get("codigo") if memberships else None
+    if role not in {"admin_empresa", "analista"}:
+        raise ProjectedSettingsError("Tu rol de empresa tiene permiso de lectura, pero no de modificación.", 403)
+
+
 def list_projected_companies(user: dict[str, str]) -> list[dict]:
     """Devuelve empresas autorizadas mediante RLS, nunca desde un ID confiado al navegador."""
     client = _client_for_user(user.get("access_token"))
@@ -106,10 +123,20 @@ def _source_snapshot(dataset_id: str | None, user_id: str) -> tuple[list[str], i
     return [str(column) for column in source.dataframe.columns], source.edit_version
 
 
+def _published_settings_key(model_id: str, model_version: int, source_id: str, snapshot_sha256: str) -> str:
+    return f"published:{model_id}:{model_version}:{source_id}:{snapshot_sha256}"
+
+
 def read_projected_settings(
     user: dict[str, str],
     company_id: str,
     dataset_id: str | None = None,
+    *,
+    source_type: str = "dataset",
+    model_id: str | None = None,
+    model_version: int | None = None,
+    source_id: str | None = None,
+    expected_snapshot_sha256: str | None = None,
 ) -> dict:
     client = _client_for_user(user.get("access_token"))
     _verify_company(client, company_id)
@@ -117,11 +144,25 @@ def read_projected_settings(
     projected = preferences.get("arex_projected")
     projected = projected if isinstance(projected, dict) else {}
     sources = projected.get("sources") if isinstance(projected.get("sources"), dict) else {}
-    source_settings = sources.get(dataset_id, {}) if dataset_id else {}
+    key = dataset_id
+    columns, version = _source_snapshot(dataset_id, user["id"]) if source_type == "dataset" else ([], None)
+    if source_type == "published_model":
+        if not (model_id and model_version and source_id and expected_snapshot_sha256):
+            raise ProjectedSettingsError("La configuración publicada requiere una referencia completa de modelo y versión.")
+        from backend.services.projected_procurement import published_source_columns
+
+        try:
+            columns = published_source_columns(
+                model_id, model_version, source_id, user["id"], company_id, expected_snapshot_sha256,
+            )
+        except ValueError as exc:
+            raise ProjectedSettingsError(getattr(exc, "detail", str(exc)), getattr(exc, "status_code", 422)) from exc
+        version = model_version
+        key = _published_settings_key(model_id, model_version, source_id, expected_snapshot_sha256)
+    source_settings = sources.get(key, {}) if key else {}
     if not isinstance(source_settings, dict):
         source_settings = {}
 
-    columns, version = _source_snapshot(dataset_id, user["id"])
     detected = detectar_mapeo(columns) if columns else {role: None for role in PROJECTED_MAPPING_ROLES}
     mapping = {role: detected.get(role) for role in PROJECTED_MAPPING_ROLES}
     saved_mapping = source_settings.get("mapping")
@@ -134,12 +175,18 @@ def read_projected_settings(
 
     raw_config = source_settings.get("config") or projected.get("default_config")
     try:
-        config = ProjectedConfig.model_validate(raw_config or {}).model_dump()
+        config = ProjectedConfig.model_validate(raw_config or {}).model_dump(mode="json")
     except Exception:
-        config = ProjectedConfig().model_dump()
+        config = ProjectedConfig().model_dump(mode="json")
     return {
         "company_id": company_id,
+        "source_type": source_type,
         "dataset_id": dataset_id,
+        "model_id": model_id,
+        "model_version": model_version,
+        "source_id": source_id,
+        "expected_snapshot_sha256": expected_snapshot_sha256,
+        "source_key": key,
         "data_version": version,
         "columns": columns,
         "mapping": mapping,
@@ -153,7 +200,23 @@ def read_projected_settings(
 def save_projected_settings(user: dict[str, str], request: ProjectedSettingsUpdateRequest) -> dict:
     client = _client_for_user(user.get("access_token"))
     _verify_company(client, request.company_id)
-    columns, version = _source_snapshot(request.dataset_id, user["id"])
+    key = request.dataset_id
+    if request.source_type == "published_model":
+        from backend.services.projected_procurement import published_source_columns
+
+        try:
+            columns = published_source_columns(
+                str(request.model_id), request.model_version, str(request.source_id), user["id"],
+                request.company_id, request.expected_snapshot_sha256,
+            )
+        except ValueError as exc:
+            raise ProjectedSettingsError(getattr(exc, "detail", str(exc)), getattr(exc, "status_code", 422)) from exc
+        version = request.model_version
+        key = _published_settings_key(
+            str(request.model_id), request.model_version, str(request.source_id), request.expected_snapshot_sha256,
+        )
+    else:
+        columns, version = _source_snapshot(request.dataset_id, user["id"])
     invalid_columns = [column for column in request.mapping.values() if column is not None and columns and column not in columns]
     if invalid_columns:
         raise ProjectedSettingsError("Una o más columnas del mapeo ya no pertenecen a la fuente activa.")
@@ -164,12 +227,17 @@ def save_projected_settings(user: dict[str, str], request: ProjectedSettingsUpda
     sources = projected.get("sources")
     sources = dict(sources) if isinstance(sources, dict) else {}
     updated_at = datetime.now(timezone.utc).isoformat()
-    config = request.config.model_dump()
-    if request.dataset_id:
-        sources[request.dataset_id] = {
+    config = request.config.model_dump(mode="json")
+    if key:
+        sources[key] = {
             "mapping": request.mapping,
             "config": config,
             "data_version": version,
+            "source_type": request.source_type,
+            "model_id": str(request.model_id) if request.model_id else None,
+            "model_version": request.model_version,
+            "source_id": str(request.source_id) if request.source_id else None,
+            "expected_snapshot_sha256": request.expected_snapshot_sha256,
             "updated_at": updated_at,
         }
     else:
@@ -188,7 +256,12 @@ def save_projected_settings(user: dict[str, str], request: ProjectedSettingsUpda
         ).execute()
     except Exception as exc:
         raise ProjectedSettingsError("No se pudieron guardar los ajustes en PostgreSQL.", 503) from exc
-    return read_projected_settings(user, request.company_id, request.dataset_id)
+    return read_projected_settings(
+        user, request.company_id, request.dataset_id,
+        source_type=request.source_type, model_id=str(request.model_id) if request.model_id else None,
+        model_version=request.model_version, source_id=str(request.source_id) if request.source_id else None,
+        expected_snapshot_sha256=request.expected_snapshot_sha256,
+    )
 
 
 def record_projected_run(user: dict[str, str], company_id: str, calculation: dict) -> None:
@@ -204,6 +277,7 @@ def record_projected_run(user: dict[str, str], company_id: str, calculation: dic
         "source_type": calculation.get("source_type"),
         "source": calculation.get("source"),
         "source_version": calculation.get("source_version"),
+        "model": calculation.get("model"),
         "calculated_at": calculation.get("calculated_at"),
         "mapping": calculation.get("mapping", {}),
         "config": calculation.get("config", {}),

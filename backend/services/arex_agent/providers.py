@@ -25,6 +25,12 @@ def detect(key):
     return None
 
 
+def models(name):
+    default = model_for(name)
+    options = os.getenv(f"AREX_{name.upper()}_MODELS", "").split(",")
+    return list(dict.fromkeys([default] + [v.strip() for v in options if v.strip()]))
+
+
 def model_for(name):
     if name == "gemini":
         return get_gemini_model()
@@ -36,10 +42,11 @@ def model_for(name):
 class Connection:
     name: str
     key: str = field(repr=False)
+    selected_model: str | None = None
 
     @property
     def model(self):
-        return model_for(self.name)
+        return self.selected_model or model_for(self.name)
 
     @property
     def label(self):
@@ -67,14 +74,10 @@ class Settings:
     def public(self):
         providers = {}
         for name, conn in self.connections.items():
-            source = ENV[name]
-            if name in self.personal:
-                source = "clave temporal"
-            elif name == "gemini" and not os.getenv(source, "").strip():
-                source = "GOOGLE_API_KEY"
-            providers[name] = dict(label=conn.label, configured=bool(conn.key), model=conn.model,
+            source = "clave temporal"
+            providers[name] = dict(label=conn.label, configured=bool(conn.key), model=conn.model, models=models(name),
                                    user_key=name in self.personal, key_source=source if conn.key else None)
-        return {**providers[self.preferences.provider], **self.preferences.model_dump(), "providers": providers}
+        return {**self.preferences.model_dump(), **providers[self.preferences.provider], "providers": providers}
 
 
 def user_key(user, name):
@@ -82,13 +85,18 @@ def user_key(user, name):
         return _keys.get((user, name), "")
 
 
-def settings(user, gemini_key):
+def settings(user, gemini_key=""):
     with _lock:
         keys = {n: _keys.get((user, n), "") for n in LABELS}
-        connections = {n: Connection(n, keys[n] or (gemini_key if n == "gemini" else os.getenv(ENV[n], "").strip()))
+        connections = {n: Connection(n, keys[n] or (gemini_key if n == "gemini" else ""))
                        for n in LABELS}
         default = next((n for n, c in connections.items() if c.key), "gemini")
         prefs = _preferences.get(user, ArexPreferences(provider=default))
+        if prefs.model:
+            name = prefs.provider
+            if prefs.model not in models(name):
+                raise ValueError("Modelo deshabilitado.")
+            connections[name] = Connection(name, connections[name].key, prefs.model)
         return Settings(prefs, connections, {n for n in LABELS if keys[n]})
 
 
@@ -118,6 +126,8 @@ def remove_key(user, name):
 def select(user, prefs, gemini_key):
     with _lock:
         available = settings(user, gemini_key).connections
+        if prefs.model and prefs.model not in models(prefs.provider):
+            raise ValueError("Modelo no permitido para este proveedor.")
         if prefs.fallback == prefs.provider:
             raise ValueError("Selecciona un respaldo distinto del proveedor principal.")
         if any(n and not available[n].key for n in (prefs.provider, prefs.fallback, prefs.voice)):

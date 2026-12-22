@@ -1,5 +1,7 @@
 from dataclasses import dataclass, field
 from copy import copy
+from uuid import uuid4
+from typing import Callable
 from backend.services.data_sessions import access_data_session
 from backend.services.projected_settings import _client_for_user, _data, ProjectedSettingsError
 
@@ -14,6 +16,13 @@ def company_role(user, company):
             if item["empresa_id"] == company and item["activo"]:
                 return item["rol"]["codigo"]
     raise ProjectedSettingsError("No hay membresía activa.", 403)
+
+
+def verify_origin(result, owner, company):
+    origin = getattr(result, "provenance", None) or {}
+    if origin.get("model_id"):
+        from backend.services.projected_procurement import _consumable
+        _consumable(origin["model_id"], origin["model_version"], owner, company, origin["snapshot_sha256"])
 
 
 @dataclass
@@ -33,10 +42,24 @@ class Context:
     granularity: str = "Mensual"
     include_transit: bool = False
     mapping: dict = field(default_factory=dict)
+    sales_months: int | None = None
     filters: dict = field(default_factory=dict)
     selected: list = field(default_factory=list)
     tab: str = ""
     projection_view: dict | None = None
+
+    channel: str = "texto"
+    instruction: str = ""
+    active_tool: str = ""
+    lineal_id: str | None = None
+    lineal_version: int | None = None
+
+    calculation_ms: float = 0
+    provider_ms: float = 0
+    reported_usage: int = 0
+    publication: dict | None = None
+    request_id: str = field(default_factory=lambda: uuid4().hex)
+    reauthorize: Callable | None = field(default=None, repr=False)
 
     def references(self):
         """Solo criterios de esta conversación y cambios vigentes de sus objetos."""
@@ -52,6 +75,9 @@ class Context:
                 except ValueError:
                     pass
         versions = {self.dataset_id: self.dataset_version, self.result_id: self.result_version}
+        from .policy import settings
+        if not settings(self.owner, self.company).history:
+            return refs
         for item in history(self.owner, self.company):
             target = item.get("target")
             if (target and target in versions and item["module"] in {"data", "projected"}
@@ -68,21 +94,31 @@ class Context:
         if not self.data_enabled or not self.dataset_id:
             raise ValueError("Selecciona una fuente activa.")
         with access_data_session(self.dataset_id, self.owner) as session:
+            if session.projected_id:
+                from .policy import require
+                require(self.owner, self.company, "query")
             if session.company_id != self.company:
                 raise ValueError("La fuente no pertenece al ámbito activo.")
             if self.dataset_version not in (None, session.edit_version):
                 raise ValueError("La fuente cambió. Actualiza la vista.")
             if self.result_id and session.projected_id and session.projected_id != self.result_id:
                 raise ValueError("La publicación corresponde a otro resultado.")
+            verify_origin(session, self.owner, self.company)
             self.dataset_version = session.edit_version
             return copy(session)
 
     def projected(self):
         if not self.data_enabled or (self.conversation_id and not self.result_id):
             raise ValueError("Selecciona un resultado de Proyectado.")
+        from .policy import require
+        require(self.owner, self.company, "query")
         from backend.services.projected_sessions import snapshot_projected
         result = snapshot_projected(self.owner, self.company, self.result_id)
         if result.company_id != self.company or self.result_version not in (None, result.edit_version):
             raise ValueError("Resultado ajeno o versión desactualizada.")
+        if self.dataset_id and result.source_dataset and self.dataset_id not in {
+                result.source_dataset, result.published_dataset_id}:
+            raise ValueError("El resultado corresponde a otra fuente.")
+        verify_origin(result, self.owner, self.company)
         self.result_id, self.result_version = result.result_id, result.edit_version
         return copy(result)

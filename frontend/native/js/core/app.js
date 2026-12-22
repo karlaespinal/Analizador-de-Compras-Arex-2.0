@@ -1,7 +1,8 @@
 import { currentRoute, navigate, observeNavigation } from './router.js'
+import { protectedRoutes, publicRoutes } from './route-access.js'
 import { renderAuthView } from '../components/auth-view.js'
-import { renderAppShell } from '../layouts/app-shell.js?v=20261214-arex-chat'
-import { disposeNativeModule } from '../modules/module-registry.js?v=20261214-arex-chat'
+import { renderAppShell } from '../layouts/app-shell.js?v=20261220-phase6-mdm'
+import { disposeNativeModule } from '../modules/module-registry.js?v=20261220-phase6-mdm'
 import { disposeArexChat } from '../modules/arex-chat.js?v=20261215-arex-voice'
 import {
   getAuthState,
@@ -14,6 +15,7 @@ import {
   updatePassword,
 } from '../services/auth.js'
 import { setDatasetOwner } from '../services/active-dataset.js'
+import { getCompanyContext, loadCompanyContext, resetCompanyContext } from '../services/company-context.js'
 import { getApiHealth } from '../services/api-client.js'
 import {
   loadAppearanceForUser,
@@ -22,12 +24,6 @@ import {
 } from '../services/appearance.js'
 
 const root = document.querySelector('#app')
-const publicRoutes = new Set(['login', 'signup', 'recover', 'reset-password'])
-const protectedRoutes = new Set([
-  'dashboard', 'datos-lineal', 'tablas-relacionadas', 'en-vivo', 'proyectado',
-  'vendedores', 'edicion-datos', 'integracion-datos', 'analisis-ofertas',
-  'reportes', 'usuarios', 'configuraciones', 'arex-ia',
-])
 let authState = getAuthState()
 let apiStatus = 'checking'
 let apiTimer
@@ -239,7 +235,16 @@ function render() {
     return
   }
 
+  const companyContextBeforeLoad = getCompanyContext()
+  if (companyContextBeforeLoad.userId !== userId) {
+    void loadCompanyContext(userId, authState.session.access_token)
+  }
+  const companyContext = getCompanyContext()
   const shellNotice = viewError
+    ? { kind: 'error', message: viewError }
+    : companyContext.error
+      ? { kind: 'error', message: `No se pudo cargar el contexto empresarial: ${companyContext.error}` }
+      : undefined
   viewError = ''
   renderAppShell(root, {
     route,
@@ -248,6 +253,7 @@ function render() {
     apiStatus,
     theme,
     notice: shellNotice,
+    companyContext,
     onNavigate: (destination) => navigate(destination),
     onToggleTheme: () => {
       theme = theme === 'dark' ? 'light' : 'dark'
@@ -272,6 +278,19 @@ observeNavigation(() => {
 subscribeAuth((nextState) => {
   authState = nextState
   setDatasetOwner(nextState.session?.user?.id ?? '')
+  if (!nextState.session?.user?.id) resetCompanyContext()
+  render()
+})
+
+window.addEventListener('arex:company-context-updated', () => {
+  if (authState.session) render()
+})
+window.addEventListener('arex:active-company-changed', () => {
+  if (!authState.session) return
+  if (mountedRoute) {
+    disposeNativeModule(mountedRoute)
+    mountedRoute = ''
+  }
   render()
 })
 
