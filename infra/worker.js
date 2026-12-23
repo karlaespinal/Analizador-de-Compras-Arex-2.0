@@ -1,21 +1,120 @@
 import { DurableObject } from 'cloudflare:workers'
 import { environment, proxy, replicaNames } from './proxy.js'
 
+const IMAGE_ROLLOUT_KEY = 'arex-container-image-rollout'
+const SIGTERM = 15
+const DRAIN_TIMEOUT_MS = 15 * 60 * 1000
+const HEALTH_TIMEOUT_MS = 60000
+const HEALTH_POLL_MS = 500
+
 export class ArexContainer extends DurableObject {
   get runtime() { return this.ctx.container }
 
   async ready(container) {
-    if (!container.running) {
-      container.start({
-        image: container.images.arex,
-        instance: 'standard-2',
-        env: environment(this.env),
-        enableInternet: true,
-      })
-    }
-    await container.setInactivityTimeout(30 * 60 * 1000)
+    const image = container.images.arex
     const port = container.getTcpPort(8080)
-    const deadline = Date.now() + 60000
+    await container.setInactivityTimeout(30 * 60 * 1000)
+
+    const rollout = await this.ctx.storage.get(IMAGE_ROLLOUT_KEY)
+    const info = container.running ? await container.inspect() : null
+    const runningImage = info?.image || null
+
+    if (container.running && runningImage === image) {
+      this.activePort = await this.waitForHealth(port)
+      this.activeImage = image
+      this.failedImage = null
+      if (rollout) await this.ctx.storage.delete(IMAGE_ROLLOUT_KEY)
+      return this.activePort
+    }
+
+    if (rollout?.image === image) {
+      this.failedImage = image
+      if (container.running && !runningImage) {
+        this.activePort = await this.waitForHealth(port)
+        this.activeImage = null
+        return this.activePort
+      }
+      if (container.running && !rollout.fallbackImage) {
+        this.activePort = await this.waitForHealth(port)
+        this.activeImage = runningImage
+        return this.activePort
+      }
+      if (container.running && runningImage === rollout.fallbackImage) {
+        this.activePort = await this.waitForHealth(port)
+        this.activeImage = runningImage
+        return this.activePort
+      }
+      if (container.running) await this.stopForImageChange(container)
+      this.activePort = null
+      this.activeImage = null
+      if (!rollout.fallbackImage) throw new Error('No previous container image is available')
+      return this.startImage(container, port, rollout.fallbackImage)
+    }
+
+    const previousImage = runningImage && runningImage !== image ? runningImage : null
+    if (container.running && previousImage) {
+      await this.stopForImageChange(container)
+      this.activePort = null
+      this.activeImage = null
+    } else if (container.running) {
+      // If the runtime cannot identify the image, keep the healthy instance rather than restart blindly.
+      this.activePort = await this.waitForHealth(port)
+      this.activeImage = null
+      return this.activePort
+    }
+
+    try {
+      return await this.startImage(container, port, image)
+    } catch (error) {
+      this.failedImage = image
+      await this.ctx.storage.put(IMAGE_ROLLOUT_KEY, { image, fallbackImage: previousImage })
+      if (container.running) await container.destroy('AREX image failed its health check')
+      this.activePort = null
+      this.activeImage = null
+      if (!previousImage) throw error
+      try {
+        return await this.startImage(container, port, previousImage)
+      } catch {
+        throw error
+      }
+    }
+  }
+
+  async startImage(container, port, image) {
+    await container.start({
+      image,
+      instance: 'standard-2',
+      env: environment(this.env),
+      enableInternet: true,
+    })
+    this.activePort = await this.waitForHealth(port)
+    this.activeImage = image
+    if (image === container.images.arex) {
+      this.failedImage = null
+      await this.ctx.storage.delete(IMAGE_ROLLOUT_KEY)
+    }
+    return this.activePort
+  }
+
+  async stopForImageChange(container) {
+    const stopped = container.monitor().then(() => {}, () => {})
+    await container.signal(SIGTERM)
+    if (container.running) {
+      let timer
+      try {
+        await Promise.race([
+          stopped,
+          new Promise(resolve => { timer = setTimeout(resolve, this.drainTimeoutMs ?? DRAIN_TIMEOUT_MS) }),
+        ])
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    if (container.running) await container.destroy('AREX image update drain deadline reached')
+  }
+
+  async waitForHealth(port) {
+    const deadline = Date.now() + (this.healthTimeoutMs ?? HEALTH_TIMEOUT_MS)
     while (Date.now() < deadline) {
       try {
         const result = await port.fetch('http://container/api/v1/health', {
@@ -26,7 +125,7 @@ export class ArexContainer extends DurableObject {
       } catch {
         // Only the readiness probe may be retried, never a business request.
       }
-      await new Promise(resolve => setTimeout(resolve, 500))
+      await new Promise(resolve => setTimeout(resolve, this.healthPollMs ?? HEALTH_POLL_MS))
     }
     throw new Error('Startup timeout')
   }
@@ -36,12 +135,22 @@ export class ArexContainer extends DurableObject {
       return new Response(null, { status: 403 })
     }
     const container = this.runtime
-    if (!container.running) this.activePort = null
-    if (!this.activePort && !this.starting) {
-      this.starting = this.ready(container).finally(() => { this.starting = null })
+    const image = container.images.arex
+    let port
+    if (this.starting) {
+      port = await this.starting
+    } else if (container.running && this.activePort &&
+      (this.activeImage === image || this.failedImage === image)) {
+      port = this.activePort
+    } else {
+      const starting = this.ready(container)
+      this.starting = starting
+      starting.then(
+        () => { if (this.starting === starting) this.starting = null },
+        () => { if (this.starting === starting) this.starting = null },
+      )
+      port = await starting
     }
-    const port = this.activePort ?? await this.starting
-    this.activePort = port
     const url = new URL(request.url)
     url.protocol = 'http:'
     try {

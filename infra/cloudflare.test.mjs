@@ -3,6 +3,17 @@ import { readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import test from 'node:test'
 
+const hooks = registerHooks({
+  resolve(name, context, next) {
+    if (name === 'cloudflare:workers') {
+      return { shortCircuit: true, url: 'data:text/javascript,export class DurableObject {}' }
+    }
+    return next(name, context)
+  },
+})
+const { ArexContainer } = await import('./worker.js')
+hooks.deregister()
+
 const panel = {
   AREX_CONCURRENCY: '23',
   AREX_DATA_CACHE_MIB: '512',
@@ -19,34 +30,213 @@ test('Wrangler preserves dashboard variables without redeclaring them', () => {
   for (const name of Object.keys(panel)) assert.ok(!(name in (config.vars ?? {})))
 })
 
-test('Worker starts Docker with Supabase settings and no global provider keys', async () => {
-  // Substitute only the runtime base class. Exercise the actual ready() method.
-  const hooks = registerHooks({
-    resolve(name, context, next) {
-      if (name === 'cloudflare:workers') {
-        return {shortCircuit: true, url: 'data:text/javascript,export class DurableObject {}'}
-      }
-      return next(name, context)
-    },
-  })
-  try {
-    const { ArexContainer } = await import('./worker.js')
-    let options
-    const container = {
-      running: false,
-      images: { arex: 'local' },
-      start(value) { options = value },
-      async setInactivityTimeout() {},
-      getTcpPort(port) {
-        assert.equal(port, 8080)
-        return { fetch: async () => new Response('ok') }
-      },
-    }
-    const env = { ...panel, AREX_CONCURRENCY: 23, AREX_DATA_CACHE_MIB: 512, GEMINI_API_KEY: 'excluded', GOOGLE_API_KEY: 'excluded',
-      ANTHROPIC_API_KEY: 'excluded', OPENAI_API_KEY: 'excluded', SUPABASE_SERVICE_ROLE_KEY: 'excluded' }
-    await ArexContainer.prototype.ready.call({env}, container)
-    assert.deepEqual(options.env, panel)
-  } finally {
-    hooks.deregister()
+function makeStorage(values = new Map()) {
+  return {
+    values,
+    async get(key) { return values.get(key) },
+    async put(key, value) { values.set(key, value) },
+    async delete(key) { values.delete(key) },
   }
+}
+
+function makeContainer({ desired = 'image-v1', running = false, current = desired, healthy = () => true,
+  failStart = () => false } = {}) {
+  const state = {
+    running,
+    current,
+    starts: [],
+    startOptions: [],
+    signals: [],
+    destroys: [],
+    healthChecks: 0,
+    requests: 0,
+    inspectCalls: 0,
+    inactivityTimeout: null,
+  }
+  const container = {
+    state,
+    images: { arex: desired },
+    get running() { return state.running },
+    async inspect() {
+      state.inspectCalls++
+      return state.running ? { image: state.current } : null
+    },
+    async start(options) {
+      const { image } = options
+      state.starts.push(image)
+      state.startOptions.push(options)
+      if (failStart(image)) throw new Error('simulated image startup error')
+      state.current = image
+      state.running = true
+    },
+    async signal(signal) {
+      state.signals.push(signal)
+      state.running = false
+    },
+    monitor() { return Promise.resolve() },
+    async destroy(reason) {
+      state.destroys.push(reason)
+      state.running = false
+    },
+    async setInactivityTimeout(milliseconds) { state.inactivityTimeout = milliseconds },
+    getTcpPort(port) {
+      assert.equal(port, 8080)
+      return {
+        async fetch(input) {
+          const url = input instanceof Request ? new URL(input.url) : new URL(input)
+          if (url.pathname === '/api/v1/health') {
+            state.healthChecks++
+            return new Response('healthy', { status: healthy(state.current) ? 200 : 503 })
+          }
+          state.requests++
+          return new Response(state.current)
+        },
+      }
+    },
+  }
+  return container
+}
+
+function makeInstance(container, storage = makeStorage()) {
+  const namespace = { idFromName: name => ({ name }) }
+  const instance = Object.create(ArexContainer.prototype)
+  instance.env = {
+    ...panel,
+    AREX: namespace,
+    GEMINI_API_KEY: 'excluded',
+    GOOGLE_API_KEY: 'excluded',
+    ANTHROPIC_API_KEY: 'excluded',
+    OPENAI_API_KEY: 'excluded',
+    SUPABASE_SERVICE_ROLE_KEY: 'excluded',
+  }
+  instance.ctx = {
+    container,
+    storage,
+    id: { equals: other => other?.name === 'arex-singleton' },
+  }
+  instance.healthTimeoutMs = 10
+  instance.healthPollMs = 1
+  return instance
+}
+
+function request(path = '/api/v1/health') {
+  return new Request(`https://arex.example${path}`)
+}
+
+test('a stopped container starts the desired image and verifies health', async () => {
+  const container = makeContainer({ desired: 'image-v1' })
+  const instance = makeInstance(container)
+  const response = await instance.fetch(request())
+
+  assert.equal(response.status, 200)
+  assert.deepEqual(container.state.starts, ['image-v1'])
+  assert.ok(container.state.healthChecks >= 1)
+  assert.equal(container.state.inactivityTimeout, 30 * 60 * 1000)
+  assert.deepEqual(container.state.signals, [])
+})
+
+test('an active container on the desired image is reused across requests', async () => {
+  const container = makeContainer({ desired: 'image-v1', running: true })
+  const instance = makeInstance(container)
+
+  await instance.fetch(request('/first'))
+  await instance.fetch(request('/second'))
+
+  assert.deepEqual(container.state.starts, [])
+  assert.equal(container.state.inspectCalls, 1)
+  assert.equal(container.state.requests, 2)
+  assert.deepEqual(container.state.signals, [])
+})
+
+test('a confirmed image change drains the old container before starting the new one', async () => {
+  const container = makeContainer({ desired: 'image-v2', running: true, current: 'image-v1' })
+  const instance = makeInstance(container)
+  const response = await instance.fetch(request())
+
+  assert.equal(response.status, 200)
+  assert.deepEqual(container.state.signals, [15])
+  assert.deepEqual(container.state.starts, ['image-v2'])
+  assert.deepEqual(container.state.destroys, [])
+  assert.equal(container.state.current, 'image-v2')
+})
+
+test('concurrent requests share one image rotation and wait for its completion', async () => {
+  const container = makeContainer({ desired: 'image-v2', running: true, current: 'image-v1' })
+  let signalStarted
+  let finishMonitor
+  const signaled = new Promise(resolve => { signalStarted = resolve })
+  const monitor = new Promise(resolve => { finishMonitor = resolve })
+  container.signal = async signal => {
+    container.state.signals.push(signal)
+    signalStarted()
+  }
+  container.monitor = () => monitor
+  const instance = makeInstance(container)
+
+  const first = instance.fetch(request('/first'))
+  await signaled
+  const second = instance.fetch(request('/second'))
+  await Promise.resolve()
+  assert.deepEqual(container.state.starts, [])
+  assert.equal(container.state.requests, 0)
+
+  container.state.running = false
+  finishMonitor()
+  const responses = await Promise.all([first, second])
+
+  assert.deepEqual(responses.map(response => response.status), [200, 200])
+  assert.deepEqual(container.state.signals, [15])
+  assert.deepEqual(container.state.starts, ['image-v2'])
+  assert.equal(container.state.requests, 2)
+})
+
+test('an unhealthy new image rolls back once and persists the failed image marker', async () => {
+  const storage = makeStorage()
+  const container = makeContainer({
+    desired: 'image-v2',
+    running: true,
+    current: 'image-v1',
+    healthy: image => image !== 'image-v2',
+  })
+  const instance = makeInstance(container, storage)
+
+  const first = await instance.fetch(request('/version'))
+  assert.equal(await first.text(), 'image-v1')
+  assert.deepEqual(container.state.starts, ['image-v2', 'image-v1'])
+  assert.equal(container.state.destroys.length, 1)
+
+  const restartedObject = makeInstance(container, storage)
+  const second = await restartedObject.fetch(request('/version'))
+  assert.equal(await second.text(), 'image-v1')
+  assert.deepEqual(container.state.starts, ['image-v2', 'image-v1'])
+
+  container.images.arex = 'image-v3'
+  const third = await makeInstance(container, storage).fetch(request('/version'))
+  assert.equal(await third.text(), 'image-v3')
+  assert.equal(storage.values.size, 0)
+
+  container.images.arex = 'image-v2'
+  const rollback = await makeInstance(container, storage).fetch(request('/version'))
+  assert.equal(await rollback.text(), 'image-v3')
+  assert.deepEqual(container.state.starts, ['image-v2', 'image-v1', 'image-v3', 'image-v2', 'image-v3'])
+})
+
+test('a failed initial image start is not retried repeatedly without a fallback', async () => {
+  const storage = makeStorage()
+  const container = makeContainer({ desired: 'image-v1', failStart: () => true })
+  const instance = makeInstance(container, storage)
+
+  await assert.rejects(instance.fetch(request()), /simulated image startup error/)
+  await assert.rejects(instance.fetch(request()), /No previous container image is available/)
+  assert.deepEqual(container.state.starts, ['image-v1'])
+})
+
+test('Worker starts with public Supabase settings and excludes global provider keys', async () => {
+  const container = makeContainer({ desired: 'image-v1' })
+  const instance = makeInstance(container)
+
+  await instance.fetch(request())
+
+  assert.deepEqual(container.state.starts, ['image-v1'])
+  assert.deepEqual(container.state.startOptions[0].env, panel)
 })

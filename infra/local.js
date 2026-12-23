@@ -7,6 +7,8 @@ export class LocalArex extends ArexContainer {
   get runtime() {
     return {
       running: true,
+      images: { arex: 'local' },
+      async inspect() { return { image: 'local' } },
       async setInactivityTimeout() {},
       getTcpPort(port) {
         if (port !== 8080) throw new Error('Unexpected port')
