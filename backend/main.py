@@ -4,6 +4,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from uuid import uuid4
 
 from fastapi import Depends, FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -17,6 +18,8 @@ from backend.api.routes.consolidation import router as consolidation_router
 from backend.api.routes.dashboard import router as dashboard_router
 from backend.api.routes.data import router as data_router
 from backend.api.routes.forecasting import router as forecasting_router
+from backend.security import get_current_user
+from backend.api.routes.privacy import router as privacy_router
 from backend.api.routes.health import router as health_router
 from backend.api.routes.integration import router as integration_router
 from backend.api.routes.live import router as live_router
@@ -27,7 +30,7 @@ from backend.api.routes.related_tables import router as related_tables_router
 from backend.api.routes.reports import router as reports_router
 from backend.api.routes.sellers import router as sellers_router
 from fastapi.responses import JSONResponse
-from backend.services.arex_agent.storage import StorageError
+from backend.services.arex_agent.storage import StorageError, request_id
 from backend.config import get_allowed_origins
 from backend.dataset_access import bind_dataset_scope
 from backend.services.data_sessions import purge_expired_sessions
@@ -64,6 +67,19 @@ async def lifespan(app: FastAPI):
             await cleaner
 
 
+class NativeAssets(StaticFiles):
+    """Restringe el servidor de desarrollo a los archivos públicos de la aplicación."""
+
+    def lookup_path(self, path):
+        full_path, stat = super().lookup_path(path)
+        if stat is None:
+            return "", None
+        relative = Path(full_path).relative_to(FRONTEND_DIR).as_posix()
+        if relative in {".", "index.html", "config.js", "favicon.ico"} or relative.startswith(("css/", "js/")):
+            return full_path, stat
+        return "", None
+
+
 def create_app() -> FastAPI:
     app = FastAPI(
         lifespan=lifespan,
@@ -71,8 +87,29 @@ def create_app() -> FastAPI:
         description="API inicial de la nueva plataforma AREX.",
         version="0.1.0",
     )
+
+    @app.middleware("http")
+    async def correlate_private_requests(request, call_next):
+        if not request.url.path.startswith("/api/v1/") or request.url.path == "/api/v1/health":
+            return await call_next(request)
+        ref = uuid4().hex
+        token = request_id.set(ref)
+        try:
+            response = await call_next(request)
+            response.headers["X-AREX-Request-ID"] = ref
+            response.headers["Cache-Control"] = "private, no-store"
+            if response.status_code >= 400:
+                route = getattr(request.scope.get("route"), "path", "unknown")
+                logging.getLogger(__name__).warning("request=%s method=%s route=%s status=%d",
+                                                    ref, request.method, route, response.status_code)
+            return response
+        finally:
+            request_id.reset(token)
+
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request, exc):
+        if request.url.path.startswith("/api/v1/privacy/"):
+            return JSONResponse({"detail": "Solicitud de privacidad no válida."}, status_code=422)
         if request.url.path.startswith("/api/v1/arex/"):
             return JSONResponse({"detail": "Solicitud de AREX no válida. Revisa los campos."}, status_code=422)
         return await request_validation_exception_handler(request, exc)
@@ -89,20 +126,22 @@ def create_app() -> FastAPI:
             allow_credentials=False,
             allow_methods=["DELETE", "GET", "PATCH", "POST", "PUT"],
             allow_headers=["*"],
+            expose_headers=["X-AREX-Request-ID", "X-AREX-Privacy", "Content-Disposition"],
         )
     app.include_router(health_router, prefix="/api/v1")
+    app.include_router(privacy_router, prefix="/api/v1")
+    business = [Depends(get_current_user)]
     for router in (
         arex_router, consolidation_router, model_registry_router, integration_router, data_router, dashboard_router, forecasting_router,
         live_router, projected_router, reports_router, sellers_router,
     ):
-        app.include_router(router, prefix="/api/v1", dependencies=[Depends(bind_dataset_scope)])
-    app.include_router(related_tables_router, prefix="/api/v1")
-    app.include_router(preferences_router, prefix="/api/v1")
-    app.include_router(companies_router, prefix="/api/v1")
+        app.include_router(router, prefix="/api/v1", dependencies=[*business, Depends(bind_dataset_scope)])
+    for router in (related_tables_router, preferences_router, companies_router):
+        app.include_router(router, prefix="/api/v1", dependencies=business)
     if not (FRONTEND_DIR / "index.html").is_file():
         raise RuntimeError(f"No se encontró el frontend nativo de AREX: {FRONTEND_DIR}")
     # Mount al final para que /docs y todas las rutas /api/v1 mantengan prioridad.
-    app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
+    app.mount("/", NativeAssets(directory=FRONTEND_DIR, html=True), name="frontend")
     return app
 
 

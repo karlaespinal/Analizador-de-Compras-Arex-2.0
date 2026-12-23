@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
+
+from backend.services.arex_agent.storage import request_id
 
 from supabase import create_client
 
@@ -35,11 +38,27 @@ def _client_for_user(access_token: str | None):
         raise ProjectedSettingsError("No se pudo inicializar la conexión segura con Supabase.", 503) from exc
 
 
+def _company_failure(exc, stage, message):
+    code = getattr(exc, "code", None)
+    known = ("42501", "42P01", "42883", "PGRST202", "PGRST205", "PGRST301", "PGRST303", "22P02")
+    logging.getLogger(__name__).warning("request=%s stage=%s error=%s code=%s",
+                                        request_id.get(), stage, type(exc).__name__, code if code in known else "-")
+    if code in ("PGRST301", "PGRST303"):
+        return ProjectedSettingsError("La sesión no es válida o ha expirado.", 401)
+    if code == "42501":
+        return ProjectedSettingsError("Supabase denegó el acceso a la empresa activa.", 403)
+    if code in ("42P01", "42883", "PGRST202", "PGRST205"):
+        return ProjectedSettingsError("El esquema multiempresa de Supabase no está disponible.", 503)
+    if code == "22P02" and stage == "company_membership":
+        return ProjectedSettingsError("Identificador de empresa no válido.", 422)
+    return ProjectedSettingsError(message, 503)
+
+
 def _data(query) -> list[dict]:
     try:
         response = query.execute()
     except Exception as exc:
-        raise ProjectedSettingsError("No se pudo consultar la configuración multiempresa.", 503) from exc
+        raise _company_failure(exc, "company_data", "No se pudo consultar la configuración multiempresa.") from None
     result = response.data or []
     return result if isinstance(result, list) else [result]
 
@@ -48,7 +67,7 @@ def _verify_company(client, company_id: str) -> None:
     try:
         response = client.rpc("es_miembro_empresa", {"p_empresa_id": company_id}).execute()
     except Exception as exc:
-        raise ProjectedSettingsError("No se pudo validar la pertenencia a la empresa activa.", 503) from exc
+        raise _company_failure(exc, "company_membership", "No se pudo validar la pertenencia a la empresa activa.") from None
     if response.data is not True:
         raise ProjectedSettingsError("No tienes acceso a la empresa seleccionada.", 403)
 

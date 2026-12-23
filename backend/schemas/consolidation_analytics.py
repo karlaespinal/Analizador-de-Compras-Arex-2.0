@@ -209,6 +209,8 @@ class AnalyticsQueryRequest(BaseModel):
     matrix: AnalyticsMatrixConfig | None = None
     visualization: AnalyticsVisualizationConfig = Field(default_factory=AnalyticsVisualizationConfig)
     include_subtotals: bool = False
+    share_scope: Literal["general", "filtered", "parent"] | None = None
+    share_measure_id: str | None = Field(default=None, max_length=64)
     drill_context: AnalyticsDrillContext | None = None
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=100, ge=1, le=200)

@@ -2,6 +2,8 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 import os
+import logging
+from time import monotonic
 from functools import lru_cache
 from uuid import UUID
 
@@ -11,9 +13,14 @@ from sqlalchemy.pool import QueuePool
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 
+request_id = ContextVar("arex_request_id", default="-")
+_log = logging.getLogger(__name__)
+
+
 class StorageError(ValueError):
     def __init__(self, message, status_code=503):
         self.status_code = status_code
+        self.detail = message
         super().__init__(message)
 
 
@@ -67,30 +74,54 @@ def transaction(owner, company, *, exclusive=False):
         scope = "company:" + str(UUID(company)) if company else "user:" + actor
     except (ValueError, TypeError) as exc:
         raise StorageError("Identidad o empresa inválida.", 403) from exc
+    started = monotonic()
+    stage = "connect"
     try:
         with connection() as db:
+            stage = "role"
             db.execute("set local role arex_agent_runtime")
             db.execute("set local statement_timeout = '6s'")
             db.execute("select set_config('arex.actor', %s, true), set_config('arex.scope', %s, true)",
                        (actor, scope))
+            stage = "membership"
             level = db.execute("select arex_agent.access_level()").fetchone()[0]
             if not level:
                 raise StorageError("Sin acceso al ámbito de AREX.", 403)
+            stage = "lock"
             if exclusive:
                 db.execute("select pg_advisory_xact_lock(hashtextextended(%s, 0))", (scope,))
             else:
                 db.execute("select pg_advisory_xact_lock_shared(hashtextextended(%s, 0))", (scope,))
             token = _current.set((owner, company, db, scope))
             try:
+                stage = "operation"
                 yield db, scope
+                stage = "commit"
             finally:
                 _current.reset(token)
-    except psycopg.errors.UniqueViolation:
-        raise StorageError("Operación ya procesada o versión consumida. Actualiza Proyectado.", 409) from None
-    except psycopg.errors.InsufficientPrivilege:
-        raise StorageError("Permisos insuficientes para la operación en Supabase.", 403) from None
-    except (psycopg.Error, PoolTimeout):
-        raise StorageError("Supabase no disponible. Revisa la conexión y la migración de AREX.") from None
+    except (psycopg.Error, PoolTimeout) as exc:
+        code = getattr(exc, "sqlstate", None)
+        # Nunca incluir el DSN, SQL, mensaje del driver, parámetros o datos de sesión.
+        _log.warning("request=%s stage=%s error=%s sqlstate=%s elapsed_ms=%d",
+                     request_id.get(), stage, "PoolTimeout" if isinstance(exc, PoolTimeout) else type(exc).__name__,
+                     code or "-", (monotonic() - started) * 1000)
+        if isinstance(exc, psycopg.errors.UniqueViolation):
+            raise StorageError("Operación ya procesada o versión consumida. Actualiza los datos.", 409) from None
+        if isinstance(exc, psycopg.errors.InsufficientPrivilege):
+            if stage == "role":
+                raise StorageError("El servidor no pudo asumir el rol de ejecución de AREX.", 503) from None
+            raise StorageError("Permisos insuficientes para la operación en Supabase.", 403) from None
+        if isinstance(exc, PoolTimeout):
+            message = "Todas las conexiones de AREX están ocupadas. Inténtalo de nuevo en unos segundos."
+        elif code == "57014":
+            message = "PostgreSQL canceló la operación. Revisa el tiempo de ejecución."
+        elif code in {"42P01", "42703", "42883", "3F000"}:
+            message = "El esquema de AREX no es compatible con esta operación. Revisa las migraciones."
+        elif stage == "connect" or (code or "").startswith("08"):
+            message = "No se pudo establecer o mantener la conexión con PostgreSQL."
+        else:
+            message = "PostgreSQL no pudo completar la operación. Consulta el registro de AREX."
+        raise StorageError(message) from None
 
 
 def capabilities(owner, company, options=None, expected=None):

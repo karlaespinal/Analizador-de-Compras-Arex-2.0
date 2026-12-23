@@ -1,0 +1,146 @@
+[
+  {
+    "file": "20261126000100_auth_multiempresa.sql",
+    "group": "base",
+    "sha256_lf": "6f4eacea775f6b49caa8ff5501326101ef0c8b6bedfdd3d4dd421c12cc5c3ab7",
+    "tables": [
+      "public.roles",
+      "public.empresas",
+      "public.perfiles",
+      "public.empresa_usuarios",
+      "public.suscripciones",
+      "public.preferencias_usuario"
+    ]
+  },
+  {
+    "file": "20261126000200_contexto_usuario.sql",
+    "group": "base",
+    "sha256_lf": "13ff2bd40ca974ad04f2bfd5f45d7cc84afc73a5f7185f5ce84082080657a1a8",
+    "tables": []
+  },
+  {
+    "file": "20261201000100_panel_control_superadmin.sql",
+    "group": "base",
+    "sha256_lf": "cce4b6a5a161dc298a8c060a579c162aa7847f8c566f79607aafe23d9e0df0c3",
+    "tables": []
+  },
+  {
+    "file": "20261211000100_contexto_incluye_bloqueo.sql",
+    "group": "base",
+    "sha256_lf": "e527c479e8791004fee653eeed27b0645c32bf1b2a94937a2cb6955850f46ad4",
+    "tables": []
+  },
+  {
+    "file": "20261214000100_preferencias_apariencia.sql",
+    "group": "appearance",
+    "sha256_lf": "a194fe383f4a27c5a1638825eff31ea241392d5736a05481133f665944f32579",
+    "tables": [
+      "public.preferencias_apariencia"
+    ]
+  },
+  {
+    "file": "20261217000100_arex_agent.sql",
+    "group": "base",
+    "sha256_lf": "e322094b1229e0a67c961c310a4ec9044b5edce55075e4454f9b8a6c2e38806b",
+    "tables": [
+      "arex_agent.capabilities",
+      "arex_agent.events",
+      "arex_agent.commits"
+    ]
+  },
+  {
+    "file": "20261217000200_consolidation_storage.sql",
+    "group": "base",
+    "sha256_lf": "df4d646f388f43d3c2d8f67cc9d7450bd58bc6408afd960fda97350152f07e21",
+    "tables": [
+      "arex_agent.consolidation_projects",
+      "arex_agent.consolidation_sources",
+      "arex_agent.consolidation_relationships"
+    ]
+  },
+  {
+    "file": "20261218000100_company_membership_blocked_users.sql",
+    "group": "base",
+    "sha256_lf": "0f84888671884247416452753b74bdb6f9ad81c039edf5ddef65e90e0890ad0f",
+    "tables": []
+  },
+  {
+    "file": "20261220000100_master_data_management.sql",
+    "group": "mdm",
+    "sha256_lf": "2e1f82b89f22319851be2f245dc5edd8116ea4a1747b2595693b0e421b88fed9",
+    "tables": [
+      "arex_agent.mdm_domains",
+      "arex_agent.mdm_runs",
+      "arex_agent.mdm_candidates",
+      "arex_agent.mdm_golden_records",
+      "arex_agent.mdm_golden_members",
+      "arex_agent.mdm_relations",
+      "arex_agent.mdm_dictionary_entries",
+      "arex_agent.mdm_audit",
+      "arex_agent.mdm_publications"
+    ]
+  },
+  {
+    "file": "20261220000200_mdm_execution_lifecycle.sql",
+    "group": "mdm",
+    "sha256_lf": "67c5ab605e2269b24cad0aef899a0e721e885e634a98b4e60f7ee8375247d859",
+    "tables": [
+      "arex_agent.mdm_record_fingerprints"
+    ]
+  },
+  {
+    "file": "20261221000100_model_registry.sql",
+    "group": "models",
+    "sha256_lf": "16b3bf0ba153365e98d3cb75d8683b4ad4f897fa56ff94d27b1de5f7388e2c42",
+    "tables": [
+      "arex_agent.published_models",
+      "arex_agent.published_model_versions",
+      "arex_agent.published_model_artifacts",
+      "arex_agent.published_model_sources"
+    ]
+  },
+  {
+    "file": "20261221000200_dashboard_saved_definitions.sql",
+    "group": "models",
+    "sha256_lf": "d162c7e33c1a5bd3b80082f5f48090664f7cc3a5c3f0f89ce5f3c518346d0976",
+    "tables": [
+      "arex_agent.dashboard_saved_definitions"
+    ]
+  },
+  {
+    "file": "20261221000300_procurement_plans.sql",
+    "group": "models",
+    "sha256_lf": "a2fa495811ed0dd5390e3e8f65f5cd8f2c0f65dbaa11266f329bec9edf255ba3",
+    "tables": [
+      "arex_agent.procurement_plans"
+    ]
+  },
+  {
+    "file": "20261221000400_predictive_runs.sql",
+    "group": "models",
+    "sha256_lf": "3024c5647f89f27d1ae6a2b3f5f8a946a4b832bb9a9363be7ebd9cbbc9fc4b07",
+    "tables": [
+      "arex_agent.predictive_runs"
+    ]
+  },
+  {
+    "file": "20261222000100_user_privacy_acceptances.sql",
+    "group": "base",
+    "sha256_lf": "813af6d87dab9e2f372e3cda6ad2f80a70de51a3686e00641053e2327657a084",
+    "tables": [
+      "public.user_privacy_acceptances"
+    ]
+  },
+  {
+    "file": "20261222000200_arex_privacy_data_api.sql",
+    "group": "privacy",
+    "sha256_lf": "eee2f81500ba5a37a309007d5698d70fdd5ae6809fd5ef41f2548635222061cc",
+    "tables": []
+  },
+  {
+    "file": "20261223000100_privacy_blocked_sessions.sql",
+    "group": "privacy",
+    "sha256_lf": "0b26c0eff220b4f936f8d8a1e955399d7388e24dfba6a9b5c1a8069bd6fce780",
+    "tables": []
+  }
+]

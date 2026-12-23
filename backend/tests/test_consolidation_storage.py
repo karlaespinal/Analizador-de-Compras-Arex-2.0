@@ -229,3 +229,52 @@ def test_snapshot_format_is_updated_only_after_transaction_commit(monkeypatch: p
         assert project.sources[sources[1]["source_id"]].snapshot_format is None
     finally:
         projects.delete_project(project_id, owner_id, None)
+
+
+def test_excel_object_dates_keep_scalar_types_and_legacy_hashes():
+    from datetime import datetime
+
+    dates = pd.Series([pd.Timestamp("2024-01-08 12:15:00.123"), pd.NaT, "sin fecha"], dtype=object)
+    frame = pd.DataFrame({"Fecha": dates, "Articulo_ID": ["000101", "000102", "000103"]})
+    payload, manifest = storage._snapshot_bytes(frame)
+    meta = {"dtype_manifest": manifest, "semantic_sha256": storage.semantic_fingerprint(frame)}
+    restored = storage.restore_snapshot(payload, meta)
+    assert isinstance(restored.Fecha.iloc[0], pd.Timestamp)
+    assert restored.Fecha.iloc[1] is pd.NaT
+    pd.testing.assert_frame_equal(restored, frame)
+
+    legacy = pd.DataFrame({"Fecha": pd.Series([datetime(2024, 1, 8)], dtype=object)})
+    payload, _ = storage._snapshot_bytes(legacy)
+    old = {"dtype_manifest": [{"name": "Fecha", "dtype": "object"}],
+           "semantic_sha256": storage.semantic_fingerprint(legacy)}
+    assert type(storage.restore_snapshot(payload, old).Fecha.iloc[0]) is datetime
+
+    precise = pd.DataFrame({"Fecha": pd.Series([pd.Timestamp("2024-01-08 00:00:00.000000001")], dtype=object)})
+    with pytest.raises(storage.ConsolidationStorageError, match="precisión"):
+        storage._snapshot_bytes(precise)
+
+
+
+@pytest.mark.parametrize("failure,expected,status", [
+    ("UndefinedTable", "migraciones", 503), ("InsufficientPrivilege", "Permisos", 403),
+    ("OperationalError", "conexión", 503), ("PoolTimeout", "ocupadas", 503),
+    ("QueryCanceled", "canceló", 503), ("UniqueViolation", "ya procesada", 409),
+])
+def test_sql_diagnostics_are_sanitized(monkeypatch, caplog, failure, expected, status):
+    from uuid import uuid4
+    from backend.services.arex_agent import storage as pg
+
+    @contextmanager
+    def broken():
+        error = pg.PoolTimeout if failure == "PoolTimeout" else getattr(pg.psycopg.errors, failure)
+        raise error("secret_test_do_not_log")
+        yield
+
+    monkeypatch.setattr(pg, "connection", broken)
+    monkeypatch.setenv("AREX_AGENT_DATABASE_URL", "isolated")
+    with pytest.raises(storage.ConsolidationStorageError, match=expected) as info:
+        storage.list_projects(str(uuid4()), None)
+    assert info.value.status_code == status
+    assert failure in caplog.text and "secret_test_do_not_log" not in caplog.text + str(info.value)
+    assert "stage=connect" in caplog.text and "elapsed_ms=" in caplog.text
+    assert "sqlstate=" in caplog.text

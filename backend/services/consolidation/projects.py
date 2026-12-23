@@ -773,8 +773,11 @@ def store_relationships(
             if same_manual:
                 continue
             current = project.relationships.get(relationship["relationship_id"])
-            if current and current["status"] in {"confirmed", "rejected"}:
-                relationship = {**relationship, "status": current["status"]}
+            if current:
+                if current["created_by"] == "manual":
+                    continue
+                relationship = {**relationship, "status": current["status"],
+                                "filter_direction": current["filter_direction"]}
             project.relationships[relationship["relationship_id"]] = relationship
         previous_updated_at = project.updated_at
         project.updated_at = _now_iso()
@@ -871,6 +874,10 @@ def update_relationship_filter_direction(
         if relationship is None:
             raise ConsolidationError("Relación no disponible.")
         next_definition = {**relationship, **(updates or {}), "filter_direction": filter_direction}
+        if any(other_id != relationship_id and all(
+            other[key] == next_definition[key] for key in ("source_id", "source_columns", "target_id", "target_columns")
+        ) for other_id, other in project.relationships.items()):
+            raise ConsolidationError("Ya existe una relación con las mismas claves y dirección.", 409)
         if filter_direction == "both" and next_definition.get("cardinality") != "1:1":
             raise ConsolidationError(
                 "El filtrado bidireccional solo se declara en relaciones 1:1 en esta fase; la propagación no está implementada.",

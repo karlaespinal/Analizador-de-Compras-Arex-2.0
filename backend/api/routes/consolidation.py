@@ -90,8 +90,8 @@ from backend.services.consolidation.ingestion import (
     parse_selected_sources,
 )
 from backend.services.consolidation.profiling import profile_dataframe
+from backend.services.consolidation.exports import workbook_bytes
 from backend.services.consolidation.relationships import (
-    WEIGHTS,
     RelationshipLimitError,
     detect_relationship_candidates,
     score_single_relationship,
@@ -219,7 +219,10 @@ def _relationship_validation(
                     relationship["target_columns"],
                     expected_cardinality=relationship["cardinality"],
                 )
-    return {"relationship_id": relationship["relationship_id"], **validation}
+    # El cálculo automático también devuelve una propuesta. Solo importar métricas.
+    metrics = {key: value for key, value in validation.items()
+               if key in RelationshipValidationResponse.model_fields and key != "relationship_id"}
+    return {"relationship_id": relationship["relationship_id"], **metrics}
 
 
 @router.post("/projects", response_model=ConsolidationProjectResponse, status_code=201,
@@ -428,7 +431,7 @@ def create_project_relationship(
             "filter_direction": request.filter_direction,
             "confidence": None,
             "confidence_band": "manual",
-            "evidence": {key: 0.0 for key in WEIGHTS},
+            "evidence": {},
             "matched_unique_values": validation["matched_unique_values"],
             "matched_records": validation["matched_records"],
             "unmatched_records": validation["unmatched_records"],
@@ -550,6 +553,10 @@ def update_project_relationship(
             "cardinality": validation["cardinality"],
             **validation,
         }
+        if source_columns != relationship["source_columns"] or target_columns != relationship["target_columns"]:
+            updates.update(created_by="manual", confidence=None, confidence_band="manual", evidence={},
+                           candidate_discovery_sampled=False, validation_state="full",
+                           explanation="Claves editadas y validadas manualmente sobre ambas fuentes.")
         return project_service.update_relationship_filter_direction(
             project_id, relationship_id, current_user["id"], company_id, request.filter_direction, updates,
         )
@@ -1170,6 +1177,65 @@ def execute_analytics_query(
     except analytics_engine.AnalyticsQueryError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except (ConsolidationError, DataSessionError, TypeError, ValueError) as exc:
+        raise _http_error(exc) from exc
+
+
+def _excel_response(data: bytes, filename: str) -> Response:
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}.xlsx"',
+                             "Cache-Control": "private, no-store"})
+
+
+@router.get("/projects/{project_id}/sources/{source_id}/export", dependencies=[Depends(authorize_company_context)])
+def export_source(project_id: str, source_id: str,
+                  company_id: str | None = Header(default=None, alias="X-AREX-Company"),
+                  current_user: dict = Depends(get_current_user)) -> Response:
+    try:
+        with analytics_engine.query_slot(), project_service.access_source(
+            project_id, source_id, current_user["id"], company_id
+        ) as (_, frame):
+            data = workbook_bytes(list(frame.columns), frame.itertuples(index=False, name=None), len(frame))
+        return _excel_response(data, "AREX-fuente")
+    except analytics_engine.AnalyticsQueryError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
+    except (ConsolidationError, DataSessionError) as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/analytics/export", dependencies=[Depends(authorize_company_context)])
+def export_analytics(project_id: str, request: AnalyticsQueryRequest, expected_revision: int = Query(ge=0),
+                     company_id: str | None = Header(default=None, alias="X-AREX-Company"),
+                     current_user: dict = Depends(get_current_user)) -> Response:
+    owner = current_user["id"]
+    try:
+        context = project_service.get_semantic_catalog(project_id, owner, company_id)
+        if expected_revision != context["revision"]:
+            raise ConsolidationError("El modelo cambió. Ejecuta la consulta de nuevo.", 409)
+        with analytics_engine.query_slot():
+            query = request.model_dump(mode="json")
+            # Cada nivel de subtotal puede aportar como máximo un registro por grupo.
+            query.update(offset=0, limit=analytics_engine.MAX_QUERY_GROUPS * (1 + len(request.dimension_ids)) + 1)
+            result = analytics_engine.run_query(
+                catalog=context["catalog"], relationships=project_service.list_project_relationships(project_id, owner, company_id),
+                sources=project_service.list_project_sources(project_id, owner, company_id),
+                request=query, source_loader=_source_loader(project_id, owner, company_id),
+                owner_id=owner, company_id=company_id, project_id=project_id, revision=expected_revision, use_cache=False,
+            )
+            if len(result["records"]) != result["total_rows"]:
+                raise ConsolidationError("La consulta excede el límite de exportación completa.", 413)
+            if project_service.get_semantic_catalog(project_id, owner, company_id)["revision"] != expected_revision:
+                raise ConsolidationError("El modelo cambió durante la exportación. Repite la consulta.", 409)
+            columns = result["columns"]
+            numeric = {m["name"] for m in context["catalog"]["measures"]
+                       if m["measure_id"] in request.measure_ids and m.get("result_type", "number") == "number"}
+            if result.get("share"):
+                numeric.add(result["share"]["column"])
+            rows = ([record.get(c) for c in columns] for record in result["records"])
+            data = workbook_bytes(columns, rows, result["total_rows"], numeric=numeric, totals=result.get("totals"))
+        return _excel_response(data, "AREX-analisis")
+    except analytics_engine.AnalyticsQueryError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
+    except (ConsolidationError, DataSessionError) as exc:
         raise _http_error(exc) from exc
 
 

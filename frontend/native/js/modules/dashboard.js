@@ -1,3 +1,4 @@
+import { formatNumber, mountChart, svgNode } from './dashboard-charts.js'
 import { getActiveCompanyId } from '../services/active-company.js'
 import { bindAgent, unbindAgent, dashboardDestination } from '../services/agent.js'
 import { button, dataTable, element, feedback, field, selectInput, textInput } from '../core/dom.js'
@@ -11,7 +12,7 @@ const dashboardTabs = [
   ['compras', 'Compras'], ['proveedores', 'Proveedores'], ['finanzas', 'Finanzas'], ['vendedores', 'Vendedores'],
 ]
 const metricLabels = {
-  skus: 'Artículos analizados', stock_total: 'Stock total', valor_inventario: 'Valor estimado del inventario',
+  lead_prom: 'Plazo medio de entrega (días)', skus: 'Artículos analizados', stock_total: 'Stock total', valor_inventario: 'Valor estimado del inventario',
   inventory_value: 'Valor estimado del inventario', rotura: 'Artículos en rotura', bajo_minimo: 'Artículos bajo mínimo',
   sobrestock: 'Artículos en sobrestock', sugerido_unidades: 'Unidades sugeridas', suggested_units: 'Unidades sugeridas',
   sugerido_valor: 'Valor estimado de compra', suggested_value: 'Valor estimado de compra',
@@ -26,9 +27,8 @@ const metricLabels = {
   forecast_bias: 'Forecast Bias · validación temporal', variacion_total: 'Variación acumulada histórica',
   desviacion_estandar: 'Desviación estándar mensual', coeficiente_variacion: 'Coeficiente de variación',
 }
-const chartColors = ['#1e6f80', '#3a98aa', '#73b7b2', '#e7aa4a', '#b95d5d', '#6776a6', '#73a36e']
 const metricStyles = {
-  skus: { icon: '📦', tone: 'blue' }, stock_total: { icon: '🧺', tone: 'teal' },
+  lead_prom: { icon: '⏱️', tone: 'violet' }, skus: { icon: '📦', tone: 'blue' }, stock_total: { icon: '🧺', tone: 'teal' },
   valor_inventario: { icon: '💰', tone: 'cyan' }, inventory_value: { icon: '💰', tone: 'cyan' },
   rotura: { icon: '🚨', tone: 'rose' }, bajo_minimo: { icon: '⚠️', tone: 'amber' },
   sobrestock: { icon: '📈', tone: 'violet' }, sugerido_unidades: { icon: '🛒', tone: 'green' },
@@ -90,12 +90,7 @@ function sourceKey(source) {
   return source ? JSON.stringify([source.dataset_id, source.mapping ?? {}, state.granularity, state.includeTransit]) : ''
 }
 
-function formatNumber(value) {
-  const number = Number(value)
-  return Number.isFinite(number) ? number.toLocaleString('es-ES', { maximumFractionDigits: 2 }) : '—'
-}
-
-function formatCompactInventoryValue(value) {
+function formatCompactMoney(value) {
   const number = Number(value)
   if (!Number.isFinite(number) || Math.abs(number) < 1000) return formatNumber(value)
 
@@ -113,25 +108,12 @@ function isMoneyMetric(key) {
   return /valor|value/i.test(key)
 }
 
-function chartTotal(data) {
-  return data.reduce((total, point) => {
-    const value = Number(point.value)
-    return total + (Number.isFinite(value) ? Math.abs(value) : 0)
-  }, 0)
-}
-
-function formatPercentage(value, total) {
-  const number = Number(value)
-  const percentage = total > 0 && Number.isFinite(number) ? Math.abs(number) / total * 100 : 0
-  return `${percentage.toLocaleString('es-ES', { maximumFractionDigits: 1 })}% del total mostrado`
-}
-
 function metricCard(key, value, currency) {
   const label = metricLabels[key] ?? key.replaceAll('_', ' ')
-  const isInventoryValue = ['valor_inventario', 'inventory_value'].includes(key)
+  const useCompactMoney = ['valor_inventario', 'inventory_value', 'sugerido_valor', 'suggested_value', 'suggested_purchase_value'].includes(key)
   const formatted = typeof value === 'string'
     ? value
-    : isInventoryValue ? formatCompactInventoryValue(value) : formatNumber(value)
+    : useCompactMoney ? formatCompactMoney(value) : formatNumber(value)
   const percentageKeys = ['variacion_pronostico', 'precision_wape', 'variacion_ultimo_periodo', 'variacion_total']
   const suffix = percentageKeys.includes(key) && Number.isFinite(Number(value)) ? '%' : ''
   const amount = `${formatted}${suffix}${isMoneyMetric(key) && currency ? ` ${currency}` : ''}`
@@ -141,119 +123,10 @@ function metricCard(key, value, currency) {
   const icon = element('span', 'dashboard-native-metric-icon', style.icon)
   icon.setAttribute('aria-hidden', 'true')
   heading.append(element('span', '', label), icon)
-  card.append(heading, element('strong', '', amount))
+  const figure = element('strong', '', amount)
+  if (amount.length > 12) figure.className = 'dash-long-amount'
+  card.append(heading, figure)
   return card
-}
-
-function svgNode(tag, attrs = {}) {
-  const node = document.createElementNS('http://www.w3.org/2000/svg', tag)
-  for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, String(value))
-  return node
-}
-
-function chartLegend(data, chart) {
-  const legend = element('div', 'dashboard-native-chart-legend')
-  const total = chartTotal(data)
-  data.forEach((point, index) => {
-    const row = element('div', 'dashboard-native-legend-row')
-    const mark = element('span', 'dashboard-native-legend-mark')
-    const value = element('span', 'dashboard-native-chart-value')
-    mark.style.backgroundColor = chartColors[index % chartColors.length]
-    value.append(element('strong', '', formatNumber(point.value)), element('small', '', formatPercentage(point.value, total)))
-    row.append(mark, element('span', '', chart.type === 'grouped-bar' ? `${point.series}: ${point.label}` : point.label), value)
-    legend.append(row)
-  })
-  return legend
-}
-
-function renderDonut(data, title) {
-  const wrapper = element('div', 'dashboard-native-donut-wrap')
-  const svg = svgNode('svg', { viewBox: '0 0 140 140', role: 'img', 'aria-label': title })
-  const total = data.reduce((sum, point) => sum + Math.max(0, Number(point.value) || 0), 0)
-  svg.append(svgNode('circle', { cx: 70, cy: 70, r: 48, fill: 'none', stroke: 'var(--surface-soft)', 'stroke-width': 20 }))
-  let offset = 0
-  const circumference = 2 * Math.PI * 48
-  data.forEach((point, index) => {
-    const value = Math.max(0, Number(point.value) || 0)
-    if (!total || !value) return
-    const length = circumference * value / total
-    const segment = svgNode('circle', {
-      cx: 70, cy: 70, r: 48, fill: 'none', stroke: chartColors[index % chartColors.length],
-      'stroke-width': 20, 'stroke-dasharray': `${length} ${circumference - length}`,
-      'stroke-dashoffset': -offset, transform: 'rotate(-90 70 70)',
-    })
-    const label = svgNode('title')
-    label.textContent = `${point.label}: ${formatNumber(value)}`
-    segment.append(label)
-    svg.append(segment)
-    offset += length
-  })
-  const center = svgNode('text', { x: 70, y: 74, 'text-anchor': 'middle', class: 'dashboard-native-donut-total' })
-  center.textContent = formatNumber(total)
-  svg.append(center)
-  wrapper.append(svg, chartLegend(data, { type: 'donut' }))
-  return wrapper
-}
-
-function renderBar(data, title, grouped = false) {
-  const wrapper = element('div', 'dashboard-native-bars')
-  const values = data.map((point) => Math.abs(Number(point.value) || 0))
-  const total = chartTotal(data)
-  const max = Math.max(1, ...values)
-  data.forEach((point, index) => {
-    const label = grouped ? `${point.series}: ${point.label}` : point.label
-    const row = element('div', 'dashboard-native-bar-row')
-    const track = element('span', 'dashboard-native-bar-track')
-    const fill = element('span', 'dashboard-native-bar-fill')
-    fill.style.width = `${Math.max(0, Math.abs(Number(point.value) || 0) / max * 100)}%`
-    fill.style.backgroundColor = chartColors[index % chartColors.length]
-    track.append(fill)
-    const value = element('span', 'dashboard-native-chart-value')
-    value.append(element('strong', '', formatNumber(point.value)), element('small', '', formatPercentage(point.value, total)))
-    row.append(element('span', 'dashboard-native-bar-label', label), track, value)
-    row.title = `${label}: ${formatNumber(point.value)}`
-    wrapper.append(row)
-  })
-  return wrapper
-}
-
-function renderLine(data, title) {
-  const wrapper = element('div', 'dashboard-native-line-wrap')
-  const svg = svgNode('svg', { viewBox: '0 0 800 220', role: 'img', 'aria-label': title, preserveAspectRatio: 'none' })
-  const values = data.map((point) => Number(point.value) || 0)
-  const total = chartTotal(data)
-  const min = Math.min(0, ...values)
-  const max = Math.max(1, ...values)
-  const range = max - min || 1
-  const points = data.map((point, index) => {
-    const x = data.length <= 1 ? 400 : 12 + index * 776 / (data.length - 1)
-    const y = 195 - (Number(point.value) - min) / range * 170
-    return { x, y, point }
-  })
-  for (const y of [25, 80, 135, 195]) svg.append(svgNode('line', { x1: 8, x2: 792, y1: y, y2: y, class: 'dashboard-native-gridline' }))
-  if (points.length) {
-    svg.append(svgNode('polyline', { points: points.map(({ x, y }) => `${x},${y}`).join(' '), class: 'dashboard-native-line' }))
-    for (const { x, y, point } of points) {
-      const circle = svgNode('circle', { cx: x, cy: y, r: points.length > 200 ? 1.5 : 3.5, class: 'dashboard-native-line-point' })
-      const label = svgNode('title')
-      label.textContent = `${point.label}: ${formatNumber(point.value)}\n${formatPercentage(point.value, total)}`
-      circle.append(label)
-      svg.append(circle)
-    }
-  }
-  const labels = element('div', 'dashboard-native-line-labels')
-  labels.append(element('span', '', data[0]?.label ?? ''), element('span', '', data.length > 1 ? data[data.length - 1].label : ''))
-  wrapper.append(svg, labels)
-  const latest = data.at(-1)
-  if (latest) {
-    const summary = element('div', 'dashboard-native-line-summary')
-    summary.append(element('span', '', `Último periodo · ${latest.label}`))
-    const value = element('span', 'dashboard-native-chart-value')
-    value.append(element('strong', '', formatNumber(latest.value)), element('small', '', formatPercentage(latest.value, total)))
-    summary.append(value)
-    wrapper.append(summary)
-  }
-  return wrapper
 }
 
 function focusRequestedChart(node, key) {
@@ -275,7 +148,7 @@ function renderChart(key, chart) {
   const heading = element('div', 'dashboard-native-chart-heading')
   const title = chart.title ?? key
   const titleContent = element('div')
-  titleContent.append(element('span', 'data-native-kicker', 'ANÁLISIS'), element('h3', '', title))
+  titleContent.append(element('h3', '', title))
   const toggle = button('Maximizar', 'data-native-button data-native-button--outline dashboard-native-chart-toggle', () => {
     const maximized = card.classList.toggle('dashboard-native-chart-card--maximized')
     toggle.textContent = maximized ? 'Minimizar' : 'Maximizar'
@@ -283,11 +156,15 @@ function renderChart(key, chart) {
     toggle.setAttribute('aria-label', `${maximized ? 'Minimizar' : 'Maximizar'} gráfico: ${title}`)
   }, { ariaLabel: `Maximizar gráfico: ${title}` })
   toggle.setAttribute('aria-expanded', 'false')
+  card.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && toggle.getAttribute('aria-expanded') === 'true') {
+      toggle.click()
+      toggle.focus()
+    }
+  })
   heading.append(titleContent, toggle)
   card.append(heading)
-  if (chart.type === 'donut') card.append(renderDonut(chart.data ?? [], title))
-  else if (chart.type === 'line') card.append(renderLine(chart.data ?? [], title))
-  else card.append(renderBar(chart.data ?? [], title, chart.type === 'grouped-bar'))
+  mountChart(card, heading, chart, title)
   if (chart.truncated_points) card.append(element('p', 'dashboard-native-chart-note', `Se muestran los ${chart.data.length.toLocaleString('es')} periodos más recientes; ${chart.truncated_points.toLocaleString('es')} anteriores se omitieron para limitar el tamaño de respuesta.`))
   if (chart.currency) card.append(element('p', 'dashboard-native-chart-note', `Moneda: ${chart.currency}`))
   return card
@@ -1000,7 +877,7 @@ function renderCategory(container) {
     container.append(feedback('info', 'No hay indicadores suficientes para esta fuente.'))
     if (current.activeTab !== 'ventas') return
   }
-  const metrics = element('div', 'dashboard-native-metrics')
+  const metrics = element('div', 'dashboard-native-metrics dash-summary')
   for (const [key, value] of Object.entries(category.kpis ?? {})) {
     if (value !== null && value !== undefined) metrics.append(metricCard(key, value, result.currency))
   }

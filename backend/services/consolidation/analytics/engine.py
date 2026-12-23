@@ -131,6 +131,13 @@ def build_query_plan(catalog: dict, relationships: list[dict], sources: list[dic
     measure_ids = request.get("measure_ids", [])
     dimension_ids = list(request.get("dimension_ids", []))
     rolling = request.get("rolling_window")
+    if request.get("share_scope"):
+        if request["share_scope"] not in {"general", "filtered", "parent"}:
+            raise AnalyticsQueryError("El contexto de participación no es válido.")
+        if request.get("share_measure_id") and request["share_measure_id"] not in measure_ids:
+            raise AnalyticsQueryError("La medida de participación debe estar incluida en la consulta.")
+        if rolling:
+            raise AnalyticsQueryError("Desactiva la ventana móvil para calcular participación del período.")
     if rolling:
         if request.get("time_context"):
             raise AnalyticsQueryError("Una consulta no puede combinar rolling_window y time_context.")
@@ -253,6 +260,7 @@ def build_query_plan(catalog: dict, relationships: list[dict], sources: list[dic
         for fact_source_id in sorted(fact_ids):
             fact_measure_ids = [item["measure_id"] for item in source_local_measures if item["source_id"] == fact_source_id]
             fact_request = {**request, "fact_source_id": fact_source_id, "measure_ids": fact_measure_ids,
+                            "share_scope": None, "share_measure_id": None,
                             "matrix": None, "visualization": {"type": "table"}, "include_subtotals": False}
             fact_plans.append({**build_query_plan(catalog, relationships, sources, fact_request), "measure_ids": fact_measure_ids})
         return {
@@ -268,6 +276,7 @@ def build_query_plan(catalog: dict, relationships: list[dict], sources: list[dic
             ],
             "measures": [{"measure_id": item["measure_id"], "name": item["name"], "source_id": item["source_id"]} for item in measures],
             "execution_strategy": "independent_fact_aggregations",
+            "filters": deepcopy(request.get("filters", [])),
             "drill_context": deepcopy(drill_context),
             "visualization": deepcopy(visualization),
             "diagnostics": [
@@ -1482,6 +1491,53 @@ def _rolling_query_result(
     }
 
 
+def _add_shares(result, request, plan, execute):
+    """Recalcular denominadores antes de paginar, respetando período, revisión y origen."""
+    scope = request["share_scope"]
+    identifier = request.get("share_measure_id") or request["measure_ids"][0]
+    measure = next(item for item in plan["measures"] if item["measure_id"] == identifier)
+    name = measure["name"]
+    label = {"general": "total general", "filtered": "total filtrado", "parent": "grupo padre"}[scope]
+    column = f"{name} · % del {label}"
+    if column in result["columns"]:
+        raise AnalyticsQueryError("El nombre de la columna de participación ya está en uso.")
+    dimensions = [item["dimension_id"] for item in plan["dimensions"]]
+    base = {**request, "share_scope": None, "share_measure_id": None, "measure_ids": [identifier], "sort_by": [], "matrix": None,
+            "visualization": {"type": "table"}, "drill_context": None, "include_subtotals": False,
+            "offset": 0, "limit": MAX_QUERY_GROUPS}
+    total = result["totals"].get(name)
+    if scope == "general":
+        total = execute({**base, "dimension_ids": [], "filters": []})["totals"].get(name)
+    parents = {}
+
+    def key(row, prefix):
+        return _group_token(tuple(row["dimension_keys"][dim] for dim in prefix))
+
+    def denominator(row):
+        depth = row.get("subtotal_level", len(dimensions)) - 1
+        if scope != "parent" or depth <= 0:
+            return total
+        prefix = dimensions[:depth]
+        if depth not in parents:
+            grouped = execute({**base, "dimension_ids": prefix, "filters": plan["filters"]})
+            parents[depth] = {key(item, prefix): item.get(name) for item in grouped["records"]}
+        return parents[depth].get(key(row, prefix))
+
+    for row in result["records"]:
+        value, reference = row.get(name), denominator(row)
+        row[column] = None
+        if value is None or reference is None:
+            continue
+        try:
+            number, divisor = Decimal(str(value)), Decimal(str(reference))
+            if divisor and divisor.is_finite() and number.is_finite():
+                row[column] = format(number * 100 / divisor, ".6f")
+        except InvalidOperation as exc:
+            raise AnalyticsQueryError("Selecciona una medida numérica para calcular participación.") from exc
+    result["columns"].append(column)
+    result["share"] = {"scope": scope, "measure_id": identifier, "column": column}
+
+
 def run_query(
     *,
     catalog: dict,
@@ -1508,6 +1564,22 @@ def run_query(
         if cached is not None:
             cached["cache"] = "hit"
             return cached
+
+    if request.get("share_scope"):
+        plain = {k: v for k, v in request.items() if k not in {"share_scope", "share_measure_id"}}
+
+        def execute(query):
+            return run_query(catalog=catalog, relationships=relationships, sources=sources, request=query,
+                             source_loader=source_loader, owner_id=owner_id, company_id=company_id,
+                             project_id=project_id, revision=revision, use_cache=use_cache)
+
+        result = execute(plain)
+        _add_shares(result, request, plan, execute)
+        result["cache"] = "miss"
+        result["performance"]["total_ms"] = round((perf_counter() - started) * 1000, 3)
+        if use_cache:
+            cache.put(cache_scope, request, result)
+        return result
 
     if plan.get("fact_plans"):
         measure_by_id = {item["measure_id"]: item for item in catalog.get("measures", [])}

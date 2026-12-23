@@ -8,6 +8,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.main import app
+from backend.schemas.consolidation import RelationshipSuggestionResponse
+from backend.services.consolidation.relationships import WEIGHTS
 from backend.security import get_current_user
 from backend.services.data_sessions import create_data_session, delete_data_session
 
@@ -300,6 +302,12 @@ def test_consolidation_detects_and_confirms_a_relationship_between_sources() -> 
         assert suggestion["row_coverage"] == 1.0
         assert suggestion["status"] == "proposed"
         assert suggestion["sample_matches"]
+        base = f"/api/v1/consolidation/projects/{project_id}/relationships"
+        path = base + "/" + suggestion["relationship_id"]
+        assert client.patch(path, json={"filter_direction": "none"}).status_code == 200
+        assert client.post(path + "/validate").status_code == 200
+        again = client.post(base + "/detect").json()["relationships"]
+        assert next(r for r in again if r["relationship_id"] == suggestion["relationship_id"])["filter_direction"] == "none"
 
         confirmed = client.post(
             f"/api/v1/consolidation/projects/{project_id}/relationships/{suggestion['relationship_id']}/decision",
@@ -307,6 +315,8 @@ def test_consolidation_detects_and_confirms_a_relationship_between_sources() -> 
         )
         assert confirmed.status_code == 200, confirmed.text
         assert confirmed.json()["status"] == "confirmed"
+        assert confirmed.json()["filter_direction"] == "none"
+        assert confirmed.json()["relationship_id"] == suggestion["relationship_id"]
     finally:
         if project_id:
             client.delete(f"/api/v1/consolidation/projects/{project_id}")
@@ -398,6 +408,12 @@ def test_consolidation_manual_composite_relationship_is_validated_before_confirm
         assert created.status_code == 201, created.text
         relationship = created.json()
         assert relationship["created_by"] == "manual"
+        assert relationship["evidence"] == {}
+        legacy = {**relationship, "evidence": dict.fromkeys(WEIGHTS, 0.0)}
+        assert RelationshipSuggestionResponse.model_validate(legacy).evidence == {}
+        assert legacy["evidence"] == dict.fromkeys(WEIGHTS, 0.0)
+        automatic = {**legacy, "created_by": "automatic"}
+        assert RelationshipSuggestionResponse.model_validate(automatic).evidence == legacy["evidence"]
         assert relationship["status"] == "proposed"
 
         validation = client.post(
@@ -508,4 +524,69 @@ def test_consolidation_rejects_file_types_without_a_safe_reader(filename: str) -
     finally:
         if project_id:
             client.delete(f"/api/v1/consolidation/projects/{project_id}")
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+def test_excel_export_literals_and_identifiers_are_preserved():
+    from openpyxl import load_workbook
+    from backend.services.consolidation.exports import workbook_bytes
+
+    payload = workbook_bytes(["=header", "Artículo", "Fecha", "Venta"],
+                             [["=1+2", "000101", pd.Timestamp("2024-01-08"), "720000"]], 1,
+                             numeric={"Venta"}, totals={"Venta": "720000"})
+    book = load_workbook(BytesIO(payload))
+    sheet = book["Resultados"]
+    assert sheet["A1"].data_type == sheet["A2"].data_type == "s"
+    assert sheet["A2"].value == "=1+2"
+    assert sheet["B2"].value == "000101"
+    assert sheet["C2"].value.date().isoformat() == "2024-01-08"
+    assert sheet["D2"].value == book["Totales"]["A2"].value == 720000
+
+
+def test_export_all_groups_with_revision_and_filtered_shares() -> None:
+    from openpyxl import load_workbook
+
+    client = _client_for("export-owner")
+    project = f"/api/v1/consolidation/projects/{_create_project(client)}"
+    try:
+        selection = [{"file_index": 0, "logical_name": "Ventas", "header_row": 1}]
+        upload = client.post(
+            project + "/sources",
+            files=[("files", ("ventas.csv", b"SKU;Valor\n000101;100\n000102;300\n000101;-25\n", "text/csv"))],
+            data={"selections": json.dumps(selection)},
+        )
+        source = upload.json()["sources"][0]["source_id"]
+        detail = client.get(f"{project}/sources/{source}/export")
+        assert detail.status_code == 200
+        assert list(load_workbook(BytesIO(detail.content)).active.values)[1][0] == "000101"
+        catalog_url = project + "/analytics/catalog"
+        context = client.get(catalog_url).json()
+        catalog = context["catalog"]
+        catalog["tables"] = [dict(source_id=source, name="Ventas", classification="fact", grain="Venta")]
+        catalog["dimensions"] = [dict(dimension_id="sku", name="Producto", source_id=source,
+                                      column="SKU", data_type="string")]
+        catalog["measures"] = [dict(measure_id="importe", name="Importe", source_id=source,
+                                    expression="SUM(Valor)")]
+        saved = client.put(catalog_url, json={"expected_revision": context["revision"], **catalog})
+        assert saved.status_code == 200, saved.text
+        query = dict(fact_source_id=source, dimension_ids=["sku"], measure_ids=["importe"],
+                     limit=1, offset=1, share_scope="general")
+        result = client.post(project + "/analytics/query", json=query)
+        assert result.status_code == 200, result.text
+        assert len(result.json()["records"]) == 1
+        export = project + "/analytics/export?expected_revision="
+        assert client.post(export + str(context["revision"]), json=query).status_code == 409
+        url = export + str(result.json()["revision"])
+        response = client.post(url, json=query)
+        assert response.status_code == 200, response.text
+        assert "no-store" in response.headers["Cache-Control"]
+        book = load_workbook(BytesIO(response.content))
+        assert sorted(list(book.active.values)[1:]) == [("000101", 75, 20), ("000102", 300, 80)]
+        assert list(book["Totales"].values)[1] == (375,)
+        query.update(filters=[dict(dimension_id="sku", operator="eq", value="000101")], offset=0)
+        for scope, expected in [("general", 20), ("filtered", 100)]:
+            response = client.post(url, json={**query, "share_scope": scope})
+            assert list(load_workbook(BytesIO(response.content)).active.values)[1:] == [("000101", 75, expected)]
+    finally:
+        client.delete(project)
         app.dependency_overrides.pop(get_current_user, None)

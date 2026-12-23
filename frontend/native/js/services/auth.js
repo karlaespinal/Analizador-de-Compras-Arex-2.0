@@ -218,12 +218,11 @@ export async function updatePassword(password) {
   return finishRecovery()
 }
 
-export async function signOut() {
+export async function signOut({ clearSources = true } = {}) {
   if (recoveryAuth) return finishRecovery()
   const supabase = await requireClient()
   try {
-    const { data } = await supabase.auth.getSession()
-    const token = data.session?.access_token
+    const token = clearSources ? (await supabase.auth.getSession()).data.session?.access_token : null
     if (token) {
       const controller = new AbortController()
       const timeout = window.setTimeout(() => controller.abort(), 1500)

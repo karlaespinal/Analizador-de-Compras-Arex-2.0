@@ -41,6 +41,35 @@ const navigationGroups = [
   ] },
 ]
 
+const navigationIcons = {
+  dashboard: 'M3 3h7v9H3z M14 3h7v5h-7z M3 16h7v5H3z M14 12h7v9h-7z',
+  'consolidacion-datos': 'M3 4h18v16H3z M3 8h18 M3 12h18 M3 16h18',
+  'datos-lineal': 'M3 4h18v16H3z M3 9h18 M3 14.5h18 M9 9v11 M15 9v11',
+  'tablas-relacionadas': 'M2 3h8v7H2z M14 14h8v7h-8z M2 6h8 M14 17h8 M10 7h7v4 M14 18H7v-5',
+  'en-vivo': 'M2 12h5l3-9 4 18 3-9h5',
+  proyectado: 'M3 18l7-7 4 4 7-9 M15 6h6v6',
+  vendedores: 'M3 10l2-6h14l2 6a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0z M5 13v7h14v-7 M10 20v-5h4v5',
+  'edicion-datos': 'M14 5l5 5 M3 21l5-1L21 7l-4-4L4 16z M13 21h8',
+  'integracion-datos': 'M3 5h3c5 0 5 7 10 7h5 M3 19h3c5 0 5-7 10-7 M17 8l4 4-4 4',
+  'analisis-ofertas': 'M3 3h9l9 9-9 9-9-9z M7 8a1 1 0 1 0 2 0 1 1 0 1 0-2 0',
+  reportes: 'M2 4h20 M4 4v12h16V4 M12 16v5 M8 21l4-3 4 3 M8 12v-2 M12 12V7 M16 12V9',
+  usuarios: 'M5 8a4 4 0 1 0 8 0 4 4 0 1 0-8 0 M2 20a7 6 0 0 1 14 0 M16 4a4 4 0 0 1 0 8 M18 15q4 1 4 5',
+  configuraciones: 'M3 7h3 M12 7h9 M6 7a3 3 0 1 0 6 0 3 3 0 1 0-6 0 M3 17h9 M18 17h3 M12 17a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
+  'arex-ia': 'M10 4Q9 12 2 13q7 1 8 9 1-8 8-9-7-1-8-9z M19 2v6 M16 5h6',
+}
+
+function navigationIcon(route) {
+  const ns = 'http://www.w3.org/2000/svg'
+  const icon = document.createElementNS(ns, 'svg')
+  icon.setAttribute('class', 'nav-icon')
+  icon.setAttribute('viewBox', '0 0 24 24')
+  icon.setAttribute('aria-hidden', 'true')
+  const path = document.createElementNS(ns, 'path')
+  path.setAttribute('d', navigationIcons[route])
+  icon.append(path)
+  return icon
+}
+
 const knownRoutes = new Map(navigationGroups.flatMap((group) => group.items.map(([route, label, description]) => [route, { route, label, description }])))
 
 function renderPageContent(route, apiStatus, accessToken) {
@@ -128,6 +157,7 @@ export function renderAppShell(root, { route, user, accessToken, apiStatus, them
     groupNode.append(element('h2', 'nav-group-label', group.label))
     for (const [path, label] of group.items) {
       const link = element('a', `nav-link${route === path ? ' nav-link--active' : ''}`, label)
+      link.prepend(navigationIcon(path))
       link.href = `#/` + path
       if (route === path) link.setAttribute('aria-current', 'page')
       link.addEventListener('click', (event) => {

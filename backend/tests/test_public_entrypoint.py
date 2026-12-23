@@ -49,3 +49,16 @@ def test_company_routes_are_registered_on_public_application() -> None:
     assert context.status_code == 401
     assert members.status_code == 401
     assert missing.status_code == 404
+
+
+
+def test_private_browser_profiles_are_not_static_assets():
+    from backend.main import FRONTEND_DIR
+    client = TestClient(public_app)
+    assert client.get("/config.js").status_code == 200
+    for path in (FRONTEND_DIR / "tests").glob("*.mjs"):
+        assert client.get("/tests/" + path.name).status_code == 404
+    assert client.get("/tests/.smoke-chrome-profile-phase41/Default/Preferences").status_code == 404
+    denied = client.get("/api/v1/consolidation/projects")
+    assert denied.status_code == 401
+    assert len(denied.headers["X-AREX-Request-ID"]) == 32

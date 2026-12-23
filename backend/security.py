@@ -4,16 +4,23 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
+
+import httpx
+from supabase_auth.errors import AuthApiError, AuthRetryableError
+
+from backend.services.arex_agent.storage import request_id
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from backend.config import get_supabase_credentials
+from backend.services import privacy
 
 _bearer = HTTPBearer(auto_error=False)
 
 
-def get_current_user(
+def get_authenticated_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
 ) -> dict[str, str]:
     """Valida el token contra Supabase Auth; no confía en claims del navegador."""
@@ -42,11 +49,21 @@ def get_current_user(
         claims = json.loads(base64.urlsafe_b64decode(payload + "==="))
         recovery = any(item.get("method") == "recovery" for item in claims.get("amr", []))
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="La sesión no es válida o ha expirado.",
-            headers={"WWW-Authenticate": "Bearer"},
-        ) from exc
+        upstream = getattr(exc, "status", None)
+        rejected = isinstance(exc, (ValueError, UnicodeError)) or (
+            isinstance(exc, AuthApiError) and upstream in {400, 401, 403, 422}
+        )
+        if isinstance(exc, (httpx.HTTPError, AuthRetryableError)):
+            rejected = False
+        logging.getLogger(__name__).warning(
+            "request=%s stage=auth error=%s upstream=%s",
+            request_id.get(), type(exc).__name__, upstream if isinstance(upstream, int) else "-",
+        )
+        if rejected:
+            raise HTTPException(
+                401, "La sesión no es válida o ha expirado.", headers={"WWW-Authenticate": "Bearer"},
+            ) from None
+        raise HTTPException(503, "No se pudo verificar la sesión en Supabase. Inténtalo de nuevo.") from None
 
     if user is None or not getattr(user, "id", None):
         raise HTTPException(
@@ -66,3 +83,11 @@ def get_current_user(
         "email": str(getattr(user, "email", "") or ""),
         "access_token": credentials.credentials,
     }
+
+
+def get_current_user(user: dict[str, str] = Depends(get_authenticated_user)) -> dict[str, str]:
+    """Identidad habilitada para los módulos. FastAPI la reutiliza solo en esta petición."""
+    if privacy.receipt(user) is None:
+        raise HTTPException(403, "Debes aceptar el compromiso de privacidad para acceder a AREX.",
+                            headers={"X-AREX-Privacy": "pending"})
+    return user

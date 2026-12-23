@@ -1,6 +1,12 @@
 import { getActiveCompanyId } from './active-company.js'
 import { config } from '../core/config.js'
 
+let onPrivacyPending
+
+export function observePrivacyPending(handler) {
+  onPrivacyPending = handler
+}
+
 const scopedRequests = new Set()
 const responseScopes = new WeakMap()
 
@@ -38,7 +44,9 @@ async function responseError(response) {
   } catch {
     // La respuesta puede no contener JSON; se conserva el error HTTP genérico.
   }
-  return Object.assign(new Error(detail), { status: response.status })
+  const reference = response.headers.get('X-AREX-Request-ID')
+  if (reference && response.status >= 500) detail += ` Referencia: ${reference}`
+  return Object.assign(new Error(detail), { status: response.status, reference })
 }
 
 function makeHeaders(token, headers, hasJsonBody, company = getActiveCompanyId()) {
@@ -71,6 +79,9 @@ async function fetchResponse(path, { method = 'GET', token, body, headers, signa
       signal: controller.signal,
     })
     if (scope) responseScopes.set(response, scope)
+    if (response.status === 403 && token && response.headers.get('X-AREX-Privacy') === 'pending') {
+      onPrivacyPending?.(token)
+    }
     if (!response.ok) throw await responseError(response)
     return response
   } catch (error) {
@@ -99,8 +110,8 @@ export function uploadFile(path, file, fields = {}, token, signal) {
   return requestApi(path, { method: 'POST', token, body, signal })
 }
 
-export async function downloadFile(path, { method = 'POST', body, token, filename = 'arex-export', signal, revokeDelay = 1000 } = {}) {
-  const response = await fetchResponse(path, { method, body, token, signal })
+export async function downloadFile(path, { method = 'POST', body, token, companyId, filename = 'arex-export', signal, revokeDelay = 1000 } = {}) {
+  const response = await fetchResponse(path, { method, body, token, companyId, signal })
   try {
     const blob = await response.blob()
     const disposition = response.headers.get('content-disposition') ?? ''

@@ -720,6 +720,17 @@ def test_multiple_fact_measures_are_aggregated_independently_through_conformed_d
     assert by_family["Partes"]["Compras"] is None
     assert result["plan"]["execution_strategy"] == "independent_fact_aggregations"
 
+    shares = run_query(
+        catalog=catalog, relationships=[_relationship(), purchase_relationship], sources=sources,
+        request={"dimension_ids": ["family"], "measure_ids": ["sales", "purchases"],
+                 "share_scope": "general", "share_measure_id": "purchases"},
+        source_loader=frames.get, owner_id="owner", company_id="company",
+        project_id="multi-fact", revision=1, use_cache=False,
+    )
+    assert {row["Familia"]: row[shares["share"]["column"]] for row in shares["records"]} == {
+        "Herramientas": "100.000000", "Partes": None,
+    }
+
 
 def test_composite_measure_recalculates_only_from_independently_aggregated_fact_values() -> None:
     sources, catalog, frames = _sources(), _catalog(), _frames()
@@ -1003,3 +1014,28 @@ def test_hierarchy_drill_filters_by_stable_member_key() -> None:
     )
     assert {row["dimension_keys"]["product-key"] for row in result["records"]} == {"A", "B"}
     assert sum(row["Ventas"] for row in result["records"]) == 1_000
+
+
+def test_shares_reaggregate_before_paging_and_respect_scope():
+    frames = _frames()
+    query = {"fact_source_id": "fact", "measure_ids": ["sales"], "dimension_ids": ["family", "date"],
+             "filters": [{"dimension_id": "family", "operator": "eq", "value": "B"}]}
+
+    def share(mode, **overrides):
+        answer = run_query(catalog=_catalog(), relationships=[_relationship()], sources=_sources(),
+                           request={**query, "share_scope": mode, **overrides}, source_loader=frames.get,
+                           owner_id="qa", company_id="qa_co", project_id="share-test", revision=1, use_cache=False)
+        return [r[answer["share"]["column"]] for r in answer["records"]]
+
+    assert sorted(share("general")) == ["40.000000", "50.000000"]
+    assert sorted(share("filtered")) == ["44.444444", "55.555556"]
+    assert sorted(share("parent", filters=[{"dimension_id": "family", "operator": "in", "value": ["A","B"]}])) == [
+        "100.000000", "44.444444", "55.555556"]
+    assert share("parent", offset=1, limit=1) == share("parent")[1:]
+    assert share("parent", include_subtotals=True)[-2:] == ["100.000000", "100.000000"]
+    # La participación de un margen usa el margen recalculado del total (13 %).
+    assert share("general", measure_ids=["margin"], include_subtotals=True)[-1] == "76.923077"
+    frames["fact"]["Sales"] = [0, -100, 100, 0]
+    assert share("filtered") == [None, None]
+    with pytest.raises(AnalyticsQueryError):
+        share("filtered", share_measure_id="unknown")

@@ -10,7 +10,7 @@ from backend.config import get_supabase_credentials
 from backend.main import app
 from backend.security import get_current_user
 from backend.services import projected_settings
-from backend.services.arex_agent import providers
+from backend.services.arex_agent import context, providers
 from infra.start import public_config
 
 
@@ -53,13 +53,18 @@ def test_byok_scope_and_membership(monkeypatch):
     monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: user)
 
     def client_for(token):
-        def rpc(name, args):
+        def rpc(name, args=None):
+            if name == "obtener_contexto_usuario":
+                rows = [{"empresa_id": company, "activo": True, "rol": {"codigo": "analista"}}
+                        for company in memberships[token]]
+                return SimpleNamespace(execute=lambda: SimpleNamespace(data={"membresias": rows}))
             assert name == "es_miembro_empresa"
             allowed = args["p_empresa_id"] in memberships[token]
             return SimpleNamespace(execute=lambda: SimpleNamespace(data=allowed))
         return SimpleNamespace(rpc=rpc)
 
     monkeypatch.setattr(projected_settings, "_client_for_user", client_for)
+    monkeypatch.setattr(context, "_client_for_user", client_for)
     observed = []
 
     def stream(message, history, key, model, **scope):

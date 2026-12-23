@@ -374,7 +374,7 @@ function renderDrillthrough({ detail, request, busy, onClose, onPage, onSearch, 
   return panel
 }
 
-function renderExplorer({ sources, catalog, query, result, busy, onQueryChange, onRunQuery, onSaveQuery,
+function renderExplorer({ sources, catalog, query, result, busy, onQueryChange, onRunQuery, onSaveQuery, onExport,
   drillthrough, drillthroughRequest, onDrillThrough, onDrillPage, onCloseDrillthrough, onDrillSearch, onDrillColumns, onDrillSort }) {
   const pane = element('div', 'analytics-workspace')
   const factTables = catalog.tables.filter((table) => table.classification === 'fact' || table.classification === 'transactional')
@@ -390,6 +390,7 @@ function renderExplorer({ sources, catalog, query, result, busy, onQueryChange, 
   fact.addEventListener('change', () => onQueryChange({
     ...query, fact_source_id: fact.value === '__all_facts__' ? null : fact.value,
     measure_ids: [], dimension_ids: [], filters: [], sort_by: [], time_context: null, matrix: null,
+    share_scope: null, share_measure_id: null,
     rolling_window: null, visualization: { type: 'table' },
     drill_context: null, include_subtotals: false, offset: 0,
   }))
@@ -404,7 +405,8 @@ function renderExplorer({ sources, catalog, query, result, busy, onQueryChange, 
       if (checked) selected.add(measure.measure_id)
       else selected.delete(measure.measure_id)
       const matrix = query.matrix?.measure_id === measure.measure_id && !checked ? null : query.matrix
-      onQueryChange({ ...query, measure_ids: [...selected], matrix })
+      onQueryChange({ ...query, measure_ids: [...selected], matrix,
+        share_measure_id: selected.has(query.share_measure_id) ? query.share_measure_id : null })
     }, measure.measure_id))
   }
   controls.append(measureList)
@@ -423,6 +425,28 @@ function renderExplorer({ sources, catalog, query, result, busy, onQueryChange, 
     }, dimension.dimension_id))
   }
   controls.append(dimensions)
+  if (query.measure_ids.length && !query.rolling_window) {
+    const scope = selectInput('share_scope', [
+      { value: '', label: 'Sin participación' },
+      { value: 'general', label: 'Total general del período' },
+      { value: 'filtered', label: 'Total filtrado' },
+      { value: 'parent', label: 'Grupo padre' },
+    ], query.share_scope ?? '')
+    scope.addEventListener('change', () => onQueryChange({ ...query, share_scope: scope.value || null, offset: 0 }))
+    controls.append(field('Participación porcentual', scope, 'consolidation-config-field'))
+    if (query.share_scope) {
+      const options = query.measure_ids.map(id => ({ value: id, label: measures.find(m => m.measure_id === id)?.name ?? id }))
+      const amount = selectInput('share_measure_id', options, query.share_measure_id ?? query.measure_ids[0])
+      amount.addEventListener('change', () => onQueryChange({ ...query, share_measure_id: amount.value }))
+      controls.append(field('Medida de participación', amount, 'consolidation-config-field'))
+      const help = {
+        general: 'El denominador conserva el período y omite los filtros de dimensiones y la ruta de navegación.',
+        filtered: 'El denominador conserva los filtros y abarca todas las páginas.',
+        parent: 'El denominador conserva los filtros y agrupa por las dimensiones anteriores a la última.',
+      }
+      controls.append(element('small', 'consolidation-note', help[query.share_scope]))
+    }
+  }
 
   const subtotalToggle = checkbox('Incluir subtotales jerárquicos y total general', query.include_subtotals === true, (checked) => {
     onQueryChange({ ...query, include_subtotals: checked })
@@ -579,6 +603,7 @@ function renderExplorer({ sources, catalog, query, result, busy, onQueryChange, 
   if (!result) output.append(feedback('info', 'Selecciona medidas y dimensiones para ejecutar una consulta acotada.'))
   else {
     output.append(feedback('info', `${(result.detail_rows ?? result.total_rows).toLocaleString('es-DO')} grupos · ${result.performance.total_ms} ms · motor ${result.plan?.engine ?? 'pandas'} · caché ${result.cache} · revisión ${result.revision}`))
+    if (onExport) output.append(button('Exportar consulta a Excel', 'data-native-button data-native-button--outline', onExport, { disabled: busy }))
     if (result.totals) {
       output.append(element('h4', '', 'Total del contexto actual'))
       output.append(dataTable(Object.keys(result.totals), [result.totals], { wrapperClassName: 'native-table-wrap analytics-totals-table' }))
@@ -1106,7 +1131,7 @@ function renderTemporal({ catalog, sources, query, busy, onSaveCatalog, onQueryC
         allow_partial_history: allowPartial.querySelector('input').checked,
         missing_period_policy: missingPeriod.value, null_policy: 'ignore',
       }
-      onQueryChange({ ...query, time_context: null, rolling_window: rollingWindow,
+      onQueryChange({ ...query, time_context: null, rolling_window: rollingWindow, share_scope: null, share_measure_id: null,
         dimension_ids: query.dimension_ids.includes(rollingDimension.value) ? query.dimension_ids : [...query.dimension_ids, rollingDimension.value],
         filters: query.filters.filter((item) => item.dimension_id !== rollingDimension.value), offset: 0 })
       onRunQuery()
@@ -1131,7 +1156,7 @@ function renderSaved({ catalog, query, result, busy, onRunSaved, onDeleteSaved }
 
 export function renderAnalyticalWorkspace({
   sources, catalog, subtab, query, result, busy, diagnostics, onSubtab, onQueryChange,
-  onRunQuery, onSaveQuery, onSaveCatalog, onRunSaved, onDeleteSaved,
+  onRunQuery, onSaveQuery, onSaveCatalog, onRunSaved, onDeleteSaved, onExport,
   indicatorLibrary, selectedIndicatorId, indicatorMappings, indicatorPreview,
   indicatorSearch, indicatorCategory, onSelectIndicator, onIndicatorSearch, onIndicatorCategory,
   onIndicatorMappingChange, onPreviewIndicator, onConfigureIndicator,
@@ -1158,7 +1183,7 @@ export function renderAnalyticalWorkspace({
   }
   section.append(tabs)
   if (subtab === 'explorer') section.append(renderExplorer({
-    sources, catalog, query, result, busy, onQueryChange, onRunQuery, onSaveQuery,
+    sources, catalog, query, result, busy, onQueryChange, onRunQuery, onSaveQuery, onExport,
     drillthrough, drillthroughRequest, onDrillThrough, onDrillPage, onCloseDrillthrough,
     onDrillSearch, onDrillColumns, onDrillSort,
   }))

@@ -1,7 +1,8 @@
 import { currentRoute, navigate, observeNavigation } from './router.js'
 import { protectedRoutes, publicRoutes } from './route-access.js'
+import { createPrivacyGate } from '../components/privacy-gate.js'
 import { renderAuthView } from '../components/auth-view.js'
-import { renderAppShell } from '../layouts/app-shell.js?v=20261220-phase6-mdm'
+import { renderAppShell } from '../layouts/app-shell.js?v=20261222-icons'
 import { disposeNativeModule } from '../modules/module-registry.js?v=20261220-phase6-mdm'
 import { disposeArexChat } from '../modules/arex-chat.js?v=20261215-arex-voice'
 import {
@@ -16,7 +17,7 @@ import {
 } from '../services/auth.js'
 import { setDatasetOwner } from '../services/active-dataset.js'
 import { getCompanyContext, loadCompanyContext, resetCompanyContext } from '../services/company-context.js'
-import { getApiHealth } from '../services/api-client.js'
+import { getApiHealth, observePrivacyPending } from '../services/api-client.js'
 import {
   loadAppearanceForUser,
   primeAppearanceForUser,
@@ -33,6 +34,48 @@ let theme = readTheme()
 let mountedRoute = ''
 let appearanceReadyUser = ''
 let appearanceLoadingUser = ''
+
+let privacySession = null
+
+function clearPrivacy() {
+  privacySession?.dispose?.()
+  privacySession = null
+}
+
+function privacyReady(userId) {
+  const token = authState.session?.access_token
+  if (!userId || authState.passwordRecovery) {
+    clearPrivacy()
+    return true
+  }
+  if (privacySession?.userId === userId &&
+      (privacySession.accepted || privacySession.token === token)) return privacySession.accepted
+
+  clearPrivacy()
+  setApiPolling(false)
+  if (mountedRoute) disposeNativeModule(mountedRoute)
+  mountedRoute = ''
+  disposeArexChat()
+  primeAppearanceForUser(userId)
+  const current = { userId, token, accepted: false }
+  privacySession = current
+  current.dispose = createPrivacyGate(root, {
+    token,
+    onSignOut: async () => {
+      await signOut({ clearSources: false })
+      navigate('login')
+    },
+    onAccepted: () => {
+      if (privacySession !== current || authState.session?.user?.id !== userId) return
+      current.accepted = true
+      current.dispose()
+      current.dispose = null
+      current.token = null
+      render()
+    },
+  })
+  return false
+}
 
 function readTheme() {
   try { return window.localStorage.getItem('arex-native-theme') === 'dark' ? 'dark' : 'light' } catch { return 'light' }
@@ -173,7 +216,8 @@ function render() {
     appearanceReadyUser = ''
     appearanceLoadingUser = ''
   }
-  if (userId && appearanceReadyUser !== userId) {
+  if (!privacyReady(userId)) return
+  if (userId && !authState.passwordRecovery && appearanceReadyUser !== userId) {
     if (appearanceLoadingUser !== userId) {
       appearanceLoadingUser = userId
       primeAppearanceForUser(userId)
@@ -264,6 +308,14 @@ function render() {
   })
 }
 
+// Una pestaña ya abierta puede recibir la exigencia tras cambiar la política.
+observePrivacyPending(token => {
+  if (!privacySession?.accepted || authState.session?.access_token !== token) return
+  clearPrivacy()
+  render()
+  resetCompanyContext()
+})
+
 observeNavigation(() => {
   // Same-document email callbacks only trigger hashchange. Bootstrap them
   // before the normal router can replace the fragment or open the shell.
@@ -278,7 +330,10 @@ observeNavigation(() => {
 subscribeAuth((nextState) => {
   authState = nextState
   setDatasetOwner(nextState.session?.user?.id ?? '')
-  if (!nextState.session?.user?.id) resetCompanyContext()
+  if (!nextState.session?.user?.id) {
+    clearPrivacy()
+    resetCompanyContext()
+  }
   render()
 })
 

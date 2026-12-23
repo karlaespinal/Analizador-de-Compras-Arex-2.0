@@ -1,3 +1,5 @@
+import { countryField } from './country-field.js'
+
 function element(tagName, className = '', text = '') {
   const node = document.createElement(tagName)
   if (className) node.className = className
@@ -101,12 +103,10 @@ export function renderAuthView(root, { mode, configured, callbackError, clientEr
       makeField({ name: 'fullName', label: 'Nombre completo', autocomplete: 'name', maxLength: 120 }),
       makeField({ name: 'companyName', label: 'Nombre de la empresa', autocomplete: 'organization', maxLength: 160 }),
     )
-    const companyFields = element('div', 'auth-field-row')
-    companyFields.append(
-      makeField({ name: 'country', label: 'País', autocomplete: 'country-name', maxLength: 80 }),
+    form.append(
+      countryField(),
       makeField({ name: 'tradeName', label: 'Nombre comercial (opcional)', autocomplete: 'organization', required: false, maxLength: 160 }),
     )
-    form.append(companyFields)
   }
   if (mode !== 'reset-password') form.append(makeField({ name: 'email', label: 'Correo electrónico', type: 'email', autocomplete: 'email' }))
   if (mode === 'login') {

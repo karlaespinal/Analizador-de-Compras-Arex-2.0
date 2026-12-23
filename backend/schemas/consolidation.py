@@ -239,6 +239,15 @@ class RelationshipSuggestionResponse(BaseModel):
     candidate_discovery_sampled: bool = False
     created_by: Literal["automatic", "manual"]
 
+    @model_validator(mode="after")
+    def hide_legacy_manual_placeholders(self) -> "RelationshipSuggestionResponse":
+        # Solo adaptar la respuesta. No modificar snapshots ni ceros realmente evaluados.
+        legacy = {"value_match", "referential_integrity", "uniqueness", "semantic_compatibility",
+                  "header_similarity", "type_compatibility", "pattern_compatibility"}
+        if self.created_by == "manual" and self.evidence.keys() == legacy and not any(self.evidence.values()):
+            self.evidence = {}
+        return self
+
 
 class RelationshipListResponse(BaseModel):
     project_id: str

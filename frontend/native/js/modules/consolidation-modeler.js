@@ -226,7 +226,7 @@ function makeModal(sources, initial = {}) {
 }
 
 export function renderDataModeler({
-  sources = [], relationships = [], model, diagnostics, profiles = {}, selectedTableId = '',
+  sources = [], relationships = [], model, diagnostics, profiles = {}, selectedTableId = '', canvasView = {},
   selectedRelationshipId = '', saved = true, busy = false, onChange = () => {}, onSave = () => {},
   onValidate = () => {}, onCreateRelationship = () => {}, onEditRelationship = () => {},
   onDeleteRelationship = () => {}, onProfile = () => {}, onSelectTable = () => {}, storageMode = 'temporary',
@@ -261,6 +261,61 @@ export function renderDataModeler({
   const edges = svg('svg', { class: 'modeler-edges', viewBox: `0 0 ${WORLD_WIDTH} ${WORLD_HEIGHT}`, role: 'img', 'aria-label': 'Relaciones entre las tablas' })
   const cards = element('div', 'modeler-cards')
   const status = element('span', `modeler-save-state${saved ? '' : ' modeler-save-state--dirty'}`, saved ? 'Guardado' : 'Cambios sin guardar')
+
+  const container = element('div', 'modeler-container')
+  const fullscreen = element('dialog', 'modeler-fullscreen')
+  fullscreen.setAttribute('aria-label', 'Lienzo de relaciones maximizado')
+  const controls = element('div', 'modeler-window-controls')
+  const windowModes = [
+    ['minimized', 'Minimizar lienzo', 'M4 18h16'],
+    ['normal', 'Restaurar lienzo', 'M8 8h12V4H8v4M16 8v12H4V8h12M20 8v8h-4'],
+    ['maximized', 'Maximizar lienzo', 'M4 4h16v16H4z'],
+  ]
+  for (const [mode, label, path] of windowModes) {
+    const control = button('', 'modeler-icon-button', () => setCanvasMode(mode), { ariaLabel: label })
+    control.title = label
+    control.hidden = mode === (canvasView.mode ?? 'normal')
+    control.dataset.mode = mode
+    const icon = svg('svg', { width: 16, height: 16, viewBox: '0 0 24 24', 'aria-hidden': true })
+    icon.append(svg('path', { d: path, fill: 'none', stroke: 'currentColor', 'stroke-width': 2 }))
+    control.append(icon)
+    controls.append(control)
+  }
+
+  function setCanvasMode(mode, focus = true) {
+    const maximized = mode === 'maximized'
+    if (maximized && !fullscreen.open) {
+      container.style.minHeight = `${shell.offsetHeight}px`
+      fullscreen.append(shell)
+      fullscreen.showModal()
+    } else if (!maximized && fullscreen.open) {
+      leftPanel.classList.remove('modeler-panel--open')
+      inspector.classList.remove('modeler-panel--open')
+      fullscreen.close()
+      container.prepend(shell)
+      container.style.minHeight = ''
+    }
+    canvasView.mode = mode
+    shell.classList.toggle('modeler-shell--minimized', mode === 'minimized')
+    for (const control of controls.children) control.hidden = control.dataset.mode === mode
+    if (mode !== 'minimized') {
+      canvas.scrollLeft = (canvasView.x ?? draft.viewport.x) * draft.viewport.zoom
+      canvas.scrollTop = (canvasView.y ?? draft.viewport.y) * draft.viewport.zoom
+    }
+    if (focus) controls.querySelector(`[data-mode="${mode === 'normal' ? 'maximized' : 'normal'}"]`).focus({ preventScroll: true })
+  }
+
+  fullscreen.addEventListener('cancel', (event) => {
+    event.preventDefault()
+    const relationDialog = shell.querySelector('.modeler-dialog-backdrop')
+    if (relationDialog) relationDialog.remove()
+    else setCanvasMode('normal')
+  })
+  canvas.addEventListener('scroll', () => {
+    if (!canvas.isConnected || canvasView.mode === 'minimized') return
+    canvasView.x = canvas.scrollLeft / draft.viewport.zoom
+    canvasView.y = canvas.scrollTop / draft.viewport.zoom
+  })
 
   function commit(mutator, { record = true, repaint = true } = {}) {
     if (record) {
@@ -300,6 +355,7 @@ export function renderDataModeler({
   }
 
   function setZoom(value, preserveCenter = true) {
+    if (canvasView.mode === 'minimized') setCanvasMode('normal', false)
     const old = Number(draft.viewport.zoom) || 1
     const next = Math.max(0.25, Math.min(2.5, value))
     const centerX = canvas.scrollLeft + canvas.clientWidth / 2
@@ -321,6 +377,7 @@ export function renderDataModeler({
   }
 
   function fitCanvas() {
+    if (canvasView.mode === 'minimized') setCanvasMode('normal', false)
     const visible = draft.tables.filter((table) => sourceById.has(table.source_id))
     if (!visible.length) {
       canvas.scrollTo({ left: 0, top: 0 })
@@ -694,6 +751,7 @@ export function renderDataModeler({
     canvasHeading.append(
       element('strong', '', 'Lienzo de relaciones'), zoomLabel,
       element('small', '', storageMode === 'persistent' ? 'Persistencia PostgreSQL' : 'Borrador temporal · guarda el proyecto para sobrevivir al reinicio'),
+      controls,
     )
     canvas.replaceChildren(worldFrame)
     world.replaceChildren(edges, cards)
@@ -706,17 +764,27 @@ export function renderDataModeler({
     if (!restoredViewport) {
       restoredViewport = true
       requestAnimationFrame(() => {
-        canvas.scrollLeft = Math.max(0, Number(draft.viewport.x) * draft.viewport.zoom)
-        canvas.scrollTop = Math.max(0, Number(draft.viewport.y) * draft.viewport.zoom)
+        if (shell.isConnected) setCanvasMode(canvasView.mode ?? 'normal', false)
       })
     }
   }
 
+  function togglePanel(panel, show) {
+    if (fullscreen.open) {
+      const visible = show ?? !panel.classList.contains('modeler-panel--open')
+      leftPanel.classList.remove('modeler-panel--open')
+      inspector.classList.remove('modeler-panel--open')
+      panel.classList.toggle('modeler-panel--open', visible)
+    } else {
+      panel.hidden = show === undefined ? !panel.hidden : !show
+    }
+  }
+
   toolbar.append(
-    button('Fuentes', 'data-native-button data-native-button--outline', () => leftPanel.classList.toggle('modeler-source-panel--hidden')),
-    button('Propiedades', 'data-native-button data-native-button--outline', () => inspector.classList.toggle('modeler-inspector--hidden')),
+    button('Fuentes', 'data-native-button data-native-button--outline', () => togglePanel(leftPanel)),
+    button('Propiedades', 'data-native-button data-native-button--outline', () => togglePanel(inspector)),
     button('Agregar tabla', 'data-native-button data-native-button--outline', () => {
-      leftPanel.classList.remove('modeler-source-panel--hidden')
+      togglePanel(leftPanel, true)
       leftPanel.classList.add('modeler-source-panel--emphasis')
       leftPanel.querySelector('input[type="search"]')?.focus()
     }, { disabled: !sources.length }),
@@ -759,8 +827,13 @@ export function renderDataModeler({
     button('Rehacer', 'data-native-button data-native-button--outline', redo),
     status,
     button(busy ? 'Guardando…' : 'Guardar modelo', 'data-native-button', () => {
-      draft.viewport.x = canvas.scrollLeft / draft.viewport.zoom
-      draft.viewport.y = canvas.scrollTop / draft.viewport.zoom
+      if (canvasView.mode === 'minimized') {
+        draft.viewport.x = canvasView.x ?? draft.viewport.x
+        draft.viewport.y = canvasView.y ?? draft.viewport.y
+      } else {
+        draft.viewport.x = canvas.scrollLeft / draft.viewport.zoom
+        draft.viewport.y = canvas.scrollTop / draft.viewport.zoom
+      }
       onChange(clone(draft))
       onSave(clone(draft))
     }, { disabled: busy }),
@@ -811,5 +884,6 @@ export function renderDataModeler({
 
   draw()
   shell.append(toolbar, leftPanel, canvasPanel, inspector)
-  return shell
+  container.append(shell, fullscreen)
+  return container
 }

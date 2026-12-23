@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime
 from decimal import Decimal
 from io import BytesIO
 from typing import Any
@@ -46,7 +47,19 @@ def _scope(owner_id: str, company_id: str | None) -> str:
 
 
 def _dtype_manifest(dataframe: pd.DataFrame) -> list[dict[str, str]]:
-    return [{"name": str(column), "dtype": str(dataframe[column].dtype)} for column in dataframe.columns]
+    manifest = []
+    for column in dataframe.columns:
+        series = dataframe[column]
+        info = {"name": str(column), "dtype": str(series.dtype)}
+        # Calamine entrega Timestamp dentro de object. Openpyxl devuelve datetime.
+        # Registrar el escalar original mantiene intactas las huellas históricas.
+        if series.dtype == object:
+            if any(isinstance(value, pd.Timestamp) for value in series.array):
+                info["datetime_scalar"] = "timestamp"
+            if any(value is pd.NaT for value in series.array):
+                info["missing_scalar"] = "NaT"
+        manifest.append(info)
+    return manifest
 
 
 def _contains_decimal_values(dataframe: pd.DataFrame) -> bool:
@@ -108,7 +121,11 @@ def _assert_roundtrip(dataframe: pd.DataFrame, restored: pd.DataFrame, manifest:
             f"Columnas: {details}", 422,
         )
     if semantic_fingerprint(dataframe) != semantic_fingerprint(restored):
-        raise ConsolidationStorageError("El formato de snapshot perdería valores o precisión; se rechazó la materialización.", 422)
+        changed = [str(col) for col in dataframe.columns
+                   if semantic_fingerprint(dataframe[[col]]) != semantic_fingerprint(restored[[col]])]
+        raise ConsolidationStorageError(
+            "El snapshot perdería valores o precisión. Revisa las columnas: " + ", ".join(changed[:10]), 422,
+        )
 
 
 def _snapshot_artifact(
@@ -176,7 +193,16 @@ def _restore_dtypes(dataframe: pd.DataFrame, manifest: list[dict[str, str]]) -> 
         if column not in dataframe.columns:
             continue
         try:
-            if dtype.startswith("datetime64["):
+            if dtype == "object" and ("datetime_scalar" in column_info or "missing_scalar" in column_info):
+                timestamps = column_info.get("datetime_scalar") == "timestamp"
+                nat = column_info.get("missing_scalar") == "NaT"
+                dataframe[column] = pd.Series([
+                    pd.NaT if nat and pd.api.types.is_scalar(value) and pd.isna(value)
+                    else pd.Timestamp(value) if timestamps and isinstance(value, datetime)
+                    else value
+                    for value in dataframe[column].array
+                ], index=dataframe.index, dtype=object)
+            elif dtype.startswith("datetime64["):
                 values = pd.to_datetime(dataframe[column], errors="coerce", utc=", " in dtype)
                 if ", " in dtype:
                     timezone = dtype.split(", ", 1)[1].rstrip("]")
@@ -293,10 +319,13 @@ def save_project(project, frames: dict[str, pd.DataFrame], expected_version: int
                 dataframe = frames.get(source.source_id)
                 if dataframe is None:
                     raise ConsolidationStorageError(f"No está disponible la fuente {source.logical_name} para crear el snapshot.", 409)
-                content, manifest, artifact_format = _snapshot_artifact(
-                    dataframe,
-                    prefer_parquet=source.source_kind == "derived" or _contains_decimal_values(dataframe),
-                )
+                try:
+                    content, manifest, artifact_format = _snapshot_artifact(
+                        dataframe,
+                        prefer_parquet=source.source_kind == "derived" or _contains_decimal_values(dataframe),
+                    )
+                except ConsolidationStorageError as exc:
+                    raise ConsolidationStorageError(f"{source.logical_name}: {exc.detail}", exc.status_code) from exc
                 artifact_formats[source.source_id] = artifact_format
                 total_bytes += len(content)
                 if total_bytes > MAX_PROJECT_SNAPSHOT_BYTES:

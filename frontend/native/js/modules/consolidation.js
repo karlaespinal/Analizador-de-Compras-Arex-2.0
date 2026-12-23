@@ -1,7 +1,7 @@
 import { button, dataTable, element, feedback, field, selectInput, textInput } from '../core/dom.js'
 import { getActiveCompanyId } from '../services/active-company.js'
 import { getDatasetOwner } from '../services/active-dataset.js'
-import { requestApi } from '../services/api-client.js'
+import { downloadFile, requestApi } from '../services/api-client.js'
 import { renderDataModeler } from './consolidation-modeler.js'
 import { renderDataQuality, renderDataTransformations } from './consolidation-transformations.js'
 import { createMdmDraft, renderMdmWorkspace } from './consolidation-mdm.js'
@@ -23,7 +23,7 @@ const tabs = [
   ['quality', 'Calidad de Datos', true],
   ['analytics', 'Análisis de Datos', true],
   ['mdm', 'Datos Maestros', true],
-  ['results', 'Resultados', false],
+  ['results', 'Resultados', true],
   ['saved', 'Modelos Guardados', true],
 ]
 
@@ -42,6 +42,7 @@ function emptyState(scope, accessToken) {
     model: { tables: [], viewport: { x: 0, y: 0, zoom: 1 } },
     modelDraft: { tables: [], viewport: { x: 0, y: 0, zoom: 1 } },
     modelRevision: 0,
+    modelCanvasView: {},
     modelDirty: false,
     modelDiagnostics: null,
     modelProfiles: {},
@@ -497,11 +498,14 @@ async function executeAnalyticsQuery(current, timeContext = null, savedQuery = n
     query.rolling_window = null
   }
   current.analyticsQuery = query
+  current.analyticsResult = null
   current.analyticsDrillthrough = null
   current.analyticsDrillthroughRequest = null
   const validated = await api(current, projectPath(current, '/analytics/validate'), { method: 'POST', body: query })
   current.analyticsDiagnostics = validated
-  current.analyticsResult = await api(current, projectPath(current, '/analytics/query'), { method: 'POST', body: query })
+  const executedQuery = JSON.parse(JSON.stringify(query))
+  const result = await api(current, projectPath(current, '/analytics/query'), { method: 'POST', body: executedQuery })
+  current.analyticsResult = { ...result, executedQuery }
   current.notice = `Consulta completada: ${current.analyticsResult.total_rows.toLocaleString('es-DO')} grupos · ${current.analyticsResult.performance.total_ms} ms.`
 }
 
@@ -629,6 +633,7 @@ async function loadProject(current, projectId) {
   current.model = { tables: [], viewport: { x: 0, y: 0, zoom: 1 } }
   current.modelDraft = JSON.parse(JSON.stringify(current.model))
   current.modelRevision = 0
+  current.modelCanvasView = {}
   current.modelDirty = false
   current.modelDiagnostics = null
   current.modelProfiles = {}
@@ -1328,7 +1333,7 @@ function detectRelationships(current) {
 }
 
 function relationshipForm(current) {
-  const form = element('form', 'data-native-card consolidation-create-form')
+  const form = element('form', 'data-native-card consolidation-create-form consolidation-relationship-form')
   form.append(element('h3', '', 'Crear relación manual'))
   const sourceOptions = current.sources.map((source) => ({ value: source.source_id, label: source.logical_name }))
   const sourceSelect = selectInput('relationship-source', sourceOptions, sourceOptions[0]?.value ?? '')
@@ -1342,17 +1347,25 @@ function relationshipForm(current) {
     const pairId = nextPairId++
     const sourceColumn = selectInput(`relationship-source-column-${pairId}`, columnsFor(sourceSelect.value).map((value) => ({ value, label: value })), columnsFor(sourceSelect.value)[0] ?? '')
     const targetColumn = selectInput(`relationship-target-column-${pairId}`, columnsFor(targetSelect.value).map((value) => ({ value, label: value })), columnsFor(targetSelect.value)[0] ?? '')
-    const pair = { row, sourceColumn, targetColumn }
+    const pairHeading = element('div', 'consolidation-pair-heading')
+    const pairLabel = element('strong')
+    const pair = { row, sourceColumn, targetColumn, pairLabel }
     pairs.push(pair)
-    row.append(
-      field('Columna de origen', sourceColumn),
-      field('Columna equivalente de destino', targetColumn),
+    pairLabel.textContent = `Par ${pairs.length}`
+    pairHeading.append(
+      pairLabel,
       button('Quitar par', 'data-native-button data-native-button--danger', () => {
         const index = pairs.indexOf(pair)
-        if (index >= 0) pairs.splice(index, 1)
+        if (index < 0 || pairs.length === 1) return
+        pairs.splice(index, 1)
         row.remove()
-        if (!pairs.length) addPair()
+        pairs.forEach((item, i) => { item.pairLabel.textContent = `Par ${i + 1}` })
       }),
+    )
+    row.append(
+      pairHeading,
+      field('Columna de origen', sourceColumn),
+      field('Columna equivalente de destino', targetColumn),
     )
     pairContainer.append(row)
   }
@@ -1376,12 +1389,19 @@ function relationshipForm(current) {
   addPair()
   sourceSelect.addEventListener('change', refreshPairs)
   targetSelect.addEventListener('change', refreshPairs)
+  const keys = element('section', 'consolidation-keys')
+  const keyHeading = element('div', 'consolidation-section-heading')
+  const keyTitle = element('div')
+  keyTitle.append(
+    element('h4', '', 'Pares de columnas de clave'),
+    element('p', '', 'El orden de los pares define la clave compuesta.'),
+  )
+  keyHeading.append(keyTitle, button('Añadir par de columnas', 'data-native-button data-native-button--outline', addPair))
+  keys.append(keyHeading, pairContainer)
   form.append(
     field('Tabla de origen', sourceSelect),
     field('Tabla de destino', targetSelect),
-    element('h4', 'consolidation-key-heading', 'Pares de columnas de clave (el orden define la clave compuesta)'),
-    pairContainer,
-    button('Añadir par de columnas', 'data-native-button data-native-button--outline', addPair),
+    keys,
     field('Cardinalidad observada', cardinality),
     field('Dirección de filtro', direction),
   )
@@ -1389,7 +1409,9 @@ function relationshipForm(current) {
     type: 'submit',
     disabled: current.sources.length < 2 || Boolean(current.busy),
   })
-  form.append(create)
+  const actions = element('div', 'consolidation-actions')
+  actions.append(create)
+  form.append(actions)
   form.addEventListener('submit', (event) => {
     event.preventDefault()
     const sourceColumns = pairs.map((pair) => pair.sourceColumn.value)
@@ -1433,8 +1455,12 @@ function relationshipCard(current, relationship) {
   if (relationship.candidate_discovery_sampled) {
     card.append(element('small', 'consolidation-relationship-explanation', 'La búsqueda inicial usó una muestra reproducible; la puntuación y la cobertura se calcularon sobre todas las filas.'))
   }
-  const evidenceItems = Object.entries(relationship.evidence ?? {}).map(([name, value]) => `${name.replaceAll('_', ' ')} ${(Number(value) * 100).toFixed(0)}%`)
-  if (evidenceItems.length) card.append(element('small', 'consolidation-relationship-explanation', `Componentes de evidencia: ${evidenceItems.join(' · ')}`))
+  const evidenceItems = Object.entries(relationship.evidence ?? {})
+    .filter(([, value]) => Number.isFinite(value))
+    .map(([name, value]) => `${name.replaceAll('_', ' ')} ${(value * 100).toFixed(0)}%`)
+  card.append(element('small', 'consolidation-relationship-explanation', evidenceItems.length
+    ? `Componentes de evidencia: ${evidenceItems.join(' · ')}`
+    : 'Puntuación automática: no evaluada. La cobertura se calcula con las claves seleccionadas.'))
   if (relationship.risk_of_multiplication) {
     card.append(feedback('info', 'Riesgo de multiplicación detectado. No se ejecutan JOIN ni se agregan importes en esta etapa.'))
   }
@@ -1482,15 +1508,16 @@ function relationshipCard(current, relationship) {
 
 function renderRelationships(current) {
   const section = element('section', 'consolidation-panel')
-  section.append(element('h2', '', 'Relaciones Inteligentes'))
+  const heading = element('div', 'consolidation-section-heading consolidation-relationships-heading')
+  heading.append(element('h2', '', 'Relaciones Inteligentes'))
+  section.append(heading)
   if (!current.project) {
     section.append(feedback('info', 'Crea o selecciona un proyecto para detectar relaciones entre sus fuentes.'))
     return section
   }
   section.append(feedback('info', 'Las recomendaciones son evidencia relativa, no probabilidades. Ninguna relación se activa automáticamente; no se ejecutan combinaciones ni se alteran datos.'))
-  const actions = element('div', 'consolidation-actions')
-  actions.append(button(current.busy === 'detect-relationships' ? 'Analizando…' : 'Detectar relaciones', 'data-native-button', () => detectRelationships(current), { disabled: Boolean(current.busy) || current.sources.length < 2 }))
-  section.append(actions, relationshipForm(current))
+  heading.append(button(current.busy === 'detect-relationships' ? 'Analizando…' : 'Detectar relaciones', 'data-native-button', () => detectRelationships(current), { disabled: Boolean(current.busy) || current.sources.length < 2 }))
+  section.append(relationshipForm(current))
   if (!current.relationships.length) {
     section.append(feedback('info', current.sources.length < 2
       ? 'Agrega al menos dos fuentes para comparar posibles relaciones.'
@@ -1513,6 +1540,7 @@ function renderModeler(current) {
     sources: current.sources,
     relationships: current.relationships,
     model: current.modelDraft,
+    canvasView: current.modelCanvasView,
     diagnostics: current.modelDiagnostics,
     profiles: current.modelProfiles,
     selectedTableId: current.selectedModelTableId,
@@ -1732,6 +1760,7 @@ function renderAnalytics(current) {
       current.analyticsDrillthroughRequest = null
       render(current.container)
     },
+    onExport: () => exportQuery(current),
     onRunQuery: (timeContext) => {
       current.analyticsSubtab = 'explorer'
       run(current, 'analytics-query', async () => {
@@ -2124,6 +2153,55 @@ function renderSavedModels(current) {
   })
 }
 
+function exportQuery(current) {
+  const result = current.analyticsResult
+  if (!result) return
+  run(current, 'export-analytics', () => downloadFile(
+    projectPath(current, `/analytics/export?expected_revision=${result.revision}`),
+    { body: result.executedQuery, token: current.accessToken, companyId: current.companyId },
+  ))
+}
+
+function renderResults(current) {
+  const panel = element('section', 'consolidation-panel')
+  panel.append(element('h2', '', 'Resultados'))
+  if (!current.project) {
+    panel.append(feedback('info', 'Selecciona un proyecto para consultar sus resultados.'))
+    return panel
+  }
+  const analysis = element('section', 'data-native-card')
+  const title = element('div', 'consolidation-section-heading')
+  title.append(element('h3', '', 'Última consulta analítica'))
+  analysis.append(title)
+  const result = current.analyticsResult
+  if (result) {
+    title.append(button('Exportar consulta a Excel', 'data-native-button', () => exportQuery(current), { disabled: Boolean(current.busy) }))
+    analysis.append(element('p', 'consolidation-note', `Vista de ${result.records.length} de ${result.total_rows} filas. La descarga incluye todos los grupos con los filtros aplicados y una hoja de totales.`))
+    analysis.append(dataTable(result.columns, result.records, { wrapperClassName: 'native-table-wrap' }))
+  } else {
+    analysis.append(element('p', 'consolidation-note', 'Ejecuta una consulta en Análisis de Datos para ver y descargar sus resultados.'))
+  }
+  panel.append(analysis)
+  for (const derived of [true, false]) {
+    const sources = current.sources.filter(source => (source.source_kind === 'derived') === derived)
+    if (!sources.length) continue
+    const group = element('section', 'data-native-card')
+    group.append(element('h3', '', derived ? 'Tablas transformadas y publicadas' : 'Fuentes del proyecto'))
+    for (const source of sources) {
+      const row = element('div', 'consolidation-source-row')
+      const copy = element('div', 'consolidation-source-copy')
+      copy.append(element('strong', '', source.logical_name), element('small', '', `${source.rows.toLocaleString('es-DO')} filas · ${source.columns.length} columnas`))
+      row.append(copy, button('Descargar Excel', 'data-native-button data-native-button--outline', () =>
+        run(current, 'export-source', () => downloadFile(projectPath(current, `/sources/${encodeURIComponent(source.source_id)}/export`),
+          { method: 'GET', token: current.accessToken, companyId: current.companyId })),
+      { disabled: Boolean(current.busy), ariaLabel: `Descargar Excel de ${source.logical_name}` }))
+      group.append(row)
+    }
+    panel.append(group)
+  }
+  return panel
+}
+
 function renderDeferred(current) {
   const tab = tabs.find(([id]) => id === current.tab)
   const section = element('section', 'consolidation-panel')
@@ -2152,6 +2230,7 @@ function render(container) {
   else if (current.tab === 'quality') content.append(renderQuality(current))
   else if (current.tab === 'analytics') content.append(renderAnalytics(current))
   else if (current.tab === 'mdm') content.append(renderMasterData(current))
+  else if (current.tab === 'results') content.append(renderResults(current))
   else if (current.tab === 'saved') content.append(renderSavedModels(current))
   else content.append(renderDeferred(current))
   container.replaceChildren(content)
