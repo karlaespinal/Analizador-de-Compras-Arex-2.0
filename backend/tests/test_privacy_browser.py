@@ -14,6 +14,7 @@ def test_gate_browser(tmp_path):
     errors = []
     state = {"fail": "status"}
     calls = []
+    held = {}
 
     def serve(route):
         request = route.request
@@ -39,6 +40,9 @@ def test_gate_browser(tmp_path):
         if path.startswith("/api/"):
             user = request.headers.get("authorization", "").removeprefix("Bearer ")
             calls.append((user, path))
+            if path in held:
+                held[path] = route
+                return
             if path == "/api/v1/data/sources" and state["fail"] in ("role", "pending"):
                 headers = {"X-AREX-Privacy": "pending"} if state["fail"] == "pending" else {}
                 return route.fulfill(status=403, headers=headers, json={"detail": "Acceso denegado"})
@@ -103,6 +107,25 @@ def test_gate_browser(tmp_path):
         button.click()
         page.locator(".app-shell").wait_for()
         assert accepted == {"first"} and not box.count()
+        # Simulate a slow startup. No protected content before privacy approval,
+        # then open the dashboard even while appearance is still in flight.
+        privacy = "/api/v1/privacy/status"
+        appearance = "/api/v1/preferences/appearance"
+        held.update({privacy: None, appearance: None})
+        with page.expect_request("**" + privacy):
+            page.reload()
+        page.locator(".startup-state[aria-busy=true]").wait_for()
+        assert not page.locator(".privacy-screen, .app-shell").count()
+        assert held[appearance] is None
+        with page.expect_request("**" + appearance):
+            held.pop(privacy).fulfill(json={"accepted": True, "policy_version": "1.0",
+                                           "accepted_at": "2026-12-22T12:00:00Z"})
+        page.locator(".app-shell").wait_for(timeout=2500)
+        assert not page.locator(".startup-state, .privacy-screen").count()
+        page.evaluate("async () => (await import('/js/services/appearance.js')).setAppearanceDraft({base_size_px: 18})")
+        with page.expect_response("**" + appearance):
+            held.pop(appearance).fulfill(json={"base_size_px": 12})
+        assert page.evaluate("document.documentElement.style.getPropertyValue('--arex-font-base')") == "18px"
         page.context.clear_cookies()
         page.evaluate("localStorage.clear();sessionStorage.clear()")
         page.reload()

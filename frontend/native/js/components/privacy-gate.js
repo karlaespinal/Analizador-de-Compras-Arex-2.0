@@ -53,10 +53,15 @@ function control(text, style) {
 export function createPrivacyGate(root, { token, onAccepted, onSignOut }) {
   const controller = new AbortController()
   const screen = element('main', 'privacy-screen')
-  const loading = element('p', 'privacy-loading', 'Verificando tu compromiso de privacidad…')
-  loading.setAttribute('role', 'status')
-  screen.append(loading)
-  root.replaceChildren(screen)
+  // Keep the public sign-in view stable. Never leave a previous account's
+  // dashboard visible while verifying the new session.
+  const previous = root.querySelector(':scope > .auth-page, :scope > .startup-state')
+  if (previous) {
+    previous.inert = true
+    previous.setAttribute('aria-busy', 'true')
+  } else {
+    root.replaceChildren()
+  }
 
   const dialog = element('dialog', 'privacy-dialog')
   dialog.setAttribute('aria-labelledby', 'privacy-title')
@@ -105,6 +110,7 @@ export function createPrivacyGate(root, { token, onAccepted, onSignOut }) {
     update()
     if (!dialog.open) {
       screen.replaceChildren(dialog)
+      root.replaceChildren(screen)
       dialog.showModal()
       title.focus()
     }
@@ -174,5 +180,9 @@ export function createPrivacyGate(root, { token, onAccepted, onSignOut }) {
     controller.abort()
     if (dialog.open) dialog.close()
     screen.remove()
+    if (previous?.isConnected) {
+      previous.inert = false
+      previous.removeAttribute('aria-busy')
+    }
   }
 }

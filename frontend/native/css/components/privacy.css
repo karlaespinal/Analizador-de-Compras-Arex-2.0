@@ -6,7 +6,6 @@ body:has(.privacy-dialog[open]) { overflow: hidden; }
   background: radial-gradient(ellipse at 12% 10%, var(--accent-soft), transparent 60%),
     radial-gradient(ellipse at 88% 90%, var(--accent-soft), transparent 65%), var(--page);
 }
-.privacy-loading { color: var(--muted-strong); font-size: .95rem; }
 .privacy-dialog {
   width: min(700px, calc(100% - 32px));
   max-width: none;

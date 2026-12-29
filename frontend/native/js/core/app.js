@@ -32,8 +32,7 @@ let pendingNotice
 let viewError = ''
 let theme = readTheme()
 let mountedRoute = ''
-let appearanceReadyUser = ''
-let appearanceLoadingUser = ''
+let appearanceUser = ''
 
 let privacySession = null
 
@@ -56,7 +55,8 @@ function privacyReady(userId) {
   if (mountedRoute) disposeNativeModule(mountedRoute)
   mountedRoute = ''
   disposeArexChat()
-  primeAppearanceForUser(userId)
+  appearanceUser = userId
+  const cached = primeAppearanceForUser(userId)
   const current = { userId, token, accepted: false }
   privacySession = current
   current.dispose = createPrivacyGate(root, {
@@ -71,6 +71,13 @@ function privacyReady(userId) {
       current.dispose()
       current.dispose = null
       current.token = null
+      // The cached appearance is already applied. Let the dashboard open now.
+      void loadAppearanceForUser(userId, authState.session.access_token).then(stored => {
+        if (privacySession !== current || authState.session?.user?.id !== userId) return
+        if (stored.advanced_analysis_visible !== cached.advanced_analysis_visible ||
+            (mountedRoute === 'configuraciones' && (stored.font_family !== cached.font_family ||
+              stored.base_size_px !== cached.base_size_px))) render()
+      })
       render()
     },
   })
@@ -211,27 +218,11 @@ function render() {
     return
   }
   const userId = authState.session?.user?.id ?? ''
-  if (!userId && (appearanceReadyUser || appearanceLoadingUser)) {
+  if (!userId && appearanceUser) {
     resetAppearanceForSignedOutUser()
-    appearanceReadyUser = ''
-    appearanceLoadingUser = ''
+    appearanceUser = ''
   }
   if (!privacyReady(userId)) return
-  if (userId && !authState.passwordRecovery && appearanceReadyUser !== userId) {
-    if (appearanceLoadingUser !== userId) {
-      appearanceLoadingUser = userId
-      primeAppearanceForUser(userId)
-      const accessToken = authState.session.access_token
-      void loadAppearanceForUser(userId, accessToken).finally(() => {
-        if (authState.session?.user?.id !== userId) return
-        appearanceReadyUser = userId
-        appearanceLoadingUser = ''
-        render()
-      })
-    }
-    loadingView('Cargando tus preferencias de apariencia…')
-    return
-  }
 
   let route = currentRoute()
   if (mountedRoute && mountedRoute !== route) disposeNativeModule(mountedRoute)

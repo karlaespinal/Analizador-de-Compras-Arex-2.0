@@ -116,15 +116,17 @@ export function primeAppearanceForUser(userId) {
 
 export async function loadAppearanceForUser(userId, accessToken) {
   const requestedUserId = userId ?? ''
+  // A local edit or a new session replaces this object while the request runs.
+  const initial = preferences
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), 4000)
   try {
-    const stored = await requestApi('/api/v1/preferences/appearance', { token: accessToken, signal: controller.signal })
-    if (activeUserId !== requestedUserId) return getAppearanceDraft()
+    const stored = await requestApi('/api/v1/preferences/appearance', { token: accessToken, signal: controller.signal, companyId: null })
+    if (activeUserId !== requestedUserId || preferences !== initial) return getAppearanceDraft()
     preferences = normalizeAppearance(stored)
     writeCache(requestedUserId, preferences)
   } catch {
-    if (activeUserId !== requestedUserId) return getAppearanceDraft()
+    if (activeUserId !== requestedUserId || preferences !== initial) return getAppearanceDraft()
     preferences = readCache(requestedUserId)
   } finally {
     window.clearTimeout(timeout)

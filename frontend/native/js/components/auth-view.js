@@ -153,7 +153,7 @@ export function renderAuthView(root, { mode, configured, callbackError, clientEr
     } catch (error) {
       showFeedback(feedback, 'error', error instanceof Error ? error.message : 'No se pudo completar la solicitud. Inténtalo nuevamente.')
     } finally {
-      if (submit.isConnected) {
+      if (submit.isConnected && !page.inert) {
         submit.disabled = !configured
         submit.textContent = details.submit
       }
