@@ -4,6 +4,7 @@ import { environment, proxy, replicaNames } from './proxy.js'
 const IMAGE_ROLLOUT_KEY = 'arex-container-image-rollout'
 const SIGTERM = 15
 const DRAIN_TIMEOUT_MS = 15 * 60 * 1000
+const INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000
 const HEALTH_TIMEOUT_MS = 60000
 const HEALTH_POLL_MS = 500
 
@@ -13,11 +14,11 @@ export class ArexContainer extends DurableObject {
   async ready(container) {
     const image = container.images.arex
     const port = container.getTcpPort(8080)
-    await container.setInactivityTimeout(30 * 60 * 1000)
 
     const rollout = await this.ctx.storage.get(IMAGE_ROLLOUT_KEY)
     const info = container.running ? await container.inspect() : null
     const runningImage = info?.image || null
+    if (container.running) await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS)
 
     if (container.running && runningImage === image) {
       this.activePort = await this.waitForHealth(port)
@@ -87,6 +88,7 @@ export class ArexContainer extends DurableObject {
       env: environment(this.env),
       enableInternet: true,
     })
+    await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS)
     this.activePort = await this.waitForHealth(port)
     this.activeImage = image
     if (image === container.images.arex) {

@@ -78,7 +78,10 @@ function makeContainer({ desired = 'image-v1', running = false, current = desire
       state.destroys.push(reason)
       state.running = false
     },
-    async setInactivityTimeout(milliseconds) { state.inactivityTimeout = milliseconds },
+    async setInactivityTimeout(milliseconds) {
+      if (!state.running) throw new Error('The container has not been started')
+      state.inactivityTimeout = milliseconds
+    },
     getTcpPort(port) {
       assert.equal(port, 8080)
       return {
@@ -135,6 +138,35 @@ test('a stopped container starts the desired image and verifies health', async (
   assert.deepEqual(container.state.signals, [])
 })
 
+test('concurrent cold-start requests start one container and share readiness', async () => {
+  const container = makeContainer({ desired: 'image-v1' })
+  let markStartEntered
+  let finishStart
+  const startEntered = new Promise(resolve => { markStartEntered = resolve })
+  const startGate = new Promise(resolve => { finishStart = resolve })
+  container.start = async options => {
+    container.state.starts.push(options.image)
+    container.state.startOptions.push(options)
+    markStartEntered()
+    await startGate
+    container.state.current = options.image
+    container.state.running = true
+  }
+  const instance = makeInstance(container)
+
+  const first = instance.fetch(request('/first'))
+  await startEntered
+  const second = instance.fetch(request('/second'))
+  finishStart()
+  const responses = await Promise.all([first, second])
+
+  assert.deepEqual(responses.map(response => response.status), [200, 200])
+  assert.deepEqual(container.state.starts, ['image-v1'])
+  assert.ok(container.state.healthChecks >= 1)
+  assert.equal(container.state.inactivityTimeout, 30 * 60 * 1000)
+  assert.equal(container.state.requests, 2)
+})
+
 test('an active container on the desired image is reused across requests', async () => {
   const container = makeContainer({ desired: 'image-v1', running: true })
   const instance = makeInstance(container)
@@ -146,6 +178,19 @@ test('an active container on the desired image is reused across requests', async
   assert.equal(container.state.inspectCalls, 1)
   assert.equal(container.state.requests, 2)
   assert.deepEqual(container.state.signals, [])
+})
+
+test('a container stopped by inactivity starts again on the next request', async () => {
+  const container = makeContainer({ desired: 'image-v1', running: true })
+  const instance = makeInstance(container)
+
+  assert.equal((await instance.fetch(request('/before-idle'))).status, 200)
+  container.state.running = false
+  assert.equal((await instance.fetch(request('/after-idle'))).status, 200)
+
+  assert.deepEqual(container.state.starts, ['image-v1'])
+  assert.equal(container.state.inactivityTimeout, 30 * 60 * 1000)
+  assert.equal(container.state.requests, 2)
 })
 
 test('a confirmed image change drains the old container before starting the new one', async () => {
