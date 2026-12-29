@@ -88,7 +88,7 @@ def test_all_business_routes_require_acceptance(gate):
     client, _, _ = gate
     tested = 0
     for path, operations in client.app.openapi()["paths"].items():
-        if path in {"/api/v1/health", BASE + "accept", BASE + "status"}:
+        if path in {"/api/v1/health", "/api/v1/arex/f6-local", BASE + "accept", BASE + "status"}:
             continue
         url = re.sub(r"\{[^}]+\}", "00000000-0000-4000-8000-000000000001", path)
         for method in operations.keys() & {"get", "post", "put", "patch", "delete"}:

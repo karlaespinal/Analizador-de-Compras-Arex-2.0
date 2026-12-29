@@ -61,7 +61,12 @@ export function createDashboardIntelligence(token, initial = null) {
 
   const api = (path, options = {}) => requestApi(path, { ...options, token })
 
+  let queryController = null
+
   function resetResults() {
+    queryController?.abort()
+    queryController = null
+    state.running = false
     state.results = {}
     state.detail = null
     state.detailRequest = null
@@ -267,7 +272,7 @@ export function createDashboardIntelligence(token, initial = null) {
       state.sharedFilters.push(filter)
       state.filterValue = ''
       state.error = ''
-      render()
+      applySharedFilters()
     }))
     builder.append(filterActions)
     if (state.sharedFilters.length) {
@@ -277,7 +282,7 @@ export function createDashboardIntelligence(token, initial = null) {
         const label = `${definition?.name ?? filter.dimension_id} ${filter.operator} ${filter.value ?? ''}`.trim()
         chips.append(button(`${label} ×`, 'dashboard-intelligence-filter-chip', () => {
           state.sharedFilters.splice(index, 1)
-          render()
+          applySharedFilters()
         }))
       }
       builder.append(chips)
@@ -347,6 +352,7 @@ export function createDashboardIntelligence(token, initial = null) {
           widget_id: `widget-${Date.now()}-${state.widgets.length}`,
           title: (state.widgetTitle ?? '').trim() || selectedMeasure?.name || 'Análisis', query,
         }
+        resetResults()
         state.widgets.push(widget)
         state.notice = `Visualización agregada; el dashboard contiene ${state.widgets.length} elemento(s).`
         render()
@@ -362,7 +368,7 @@ export function createDashboardIntelligence(token, initial = null) {
         row.append(element('span', '', `${index + 1}. ${widget.title} · ${widget.query.visualization.type}`))
         row.append(button('Quitar', 'data-native-button data-native-button--outline', () => {
           state.widgets.splice(index, 1)
-          delete state.results[widget.widget_id]
+          resetResults()
           render()
         }))
         widgets.append(row)
@@ -443,7 +449,7 @@ export function createDashboardIntelligence(token, initial = null) {
     controls.append(field('Configuraciones de esta versión', savedSelect), field('Guardar como', name))
     const selectedSaved = state.saved.find((item) => item.dashboard_id === state.savedId)
     controls.append(button(state.saving ? 'Guardando…' : selectedSaved ? 'Guardar cambios' : 'Guardar dashboard', 'data-native-button', () => void saveDashboard(), {
-      disabled: state.saving || !state.widgets.length,
+      disabled: state.saving || state.running || !state.widgets.length,
     }))
     section.append(controls)
     if (state.saved.length) section.append(element('p', 'dashboard-intelligence-muted',
@@ -804,6 +810,7 @@ export function createDashboardIntelligence(token, initial = null) {
   }
 
   async function loadModels() {
+    resetResults()
     const generation = ++state.generation
     state.loading = true
     state.error = ''
@@ -923,31 +930,49 @@ export function createDashboardIntelligence(token, initial = null) {
     return JSON.parse(JSON.stringify(template))
   }
 
+  function applySharedFilters() {
+    const repeat = state.running || Object.keys(state.results).length > 0
+    resetResults()
+    if (repeat && !state.loading && !state.saving) void runDashboard()
+    else render()
+  }
+
   async function runDashboard() {
-    if (!state.context || !state.widgets.length || state.running) return
+    if (!state.context || !state.widgets.length || state.running || state.loading || state.saving) return
     const generation = ++state.generation
+    const controller = new AbortController()
+    queryController = controller
+    const valid = () => !disposed && !controller.signal.aborted && generation === state.generation
     state.running = true
     state.error = ''
     state.notice = ''
     state.results = {}
+    state.detail = state.detailRequest = null
     render()
+    const next = {}
     for (const widget of state.widgets) {
       try {
         const response = await api(
           `/api/v1/dashboard/models/${encodeURIComponent(state.modelId)}/versions/${encodeURIComponent(state.version)}/query`,
-          { method: 'POST', body: { expected_snapshot_sha256: state.snapshotHash, query: queryWithSharedFilters(widget.query) } },
+          { method: 'POST', signal: controller.signal,
+            body: { expected_snapshot_sha256: state.snapshotHash, query: queryWithSharedFilters(widget.query) } },
         )
-        if (disposed || generation !== state.generation) return
-        state.results[widget.widget_id] = response
-        render()
+        if (!valid()) return
+        if (response.model?.model_id !== state.modelId || String(response.model?.version) !== state.version ||
+            response.model?.snapshot_sha256 !== state.snapshotHash) {
+          throw new Error('La respuesta no corresponde a la publicación seleccionada.')
+        }
+        next[widget.widget_id] = response
       } catch (error) {
-        if (disposed || generation !== state.generation) return
-        state.error = `${widget.title}: ${error instanceof Error ? error.message : 'falló la consulta.'}`
+        if (!valid()) return
+        state.error = widget.title + ' · ' + (error instanceof Error ? error.message : 'Falló la consulta.')
         break
       }
     }
-    if (disposed || generation !== state.generation) return
+    if (!valid()) return
+    if (!state.error) state.results = next
     state.running = false
+    queryController = null
     render()
   }
 
@@ -1026,6 +1051,11 @@ export function createDashboardIntelligence(token, initial = null) {
       state.sharedFilters = saved.definition?.shared_filters ?? []
       state.dashboardName = saved.name
       state.results = {}
+      if (expected?.execute) {
+        state.loading = false
+        await runDashboard()
+        return
+      }
       state.notice = `Configuración cargada desde la revisión ${saved.revision}; ejecuta el dashboard para actualizar sus resultados.`
       state.loading = false
       render()
@@ -1139,6 +1169,7 @@ export function createDashboardIntelligence(token, initial = null) {
     dispose() {
       if (disposed) return
       disposed = true
+      queryController?.abort()
       state.generation += 1
       window.removeEventListener('arex:active-company-changed', handleCompanyChanged)
       host?.replaceChildren()

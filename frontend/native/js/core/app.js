@@ -2,7 +2,7 @@ import { currentRoute, navigate, observeNavigation } from './router.js'
 import { protectedRoutes, publicRoutes } from './route-access.js'
 import { createPrivacyGate } from '../components/privacy-gate.js'
 import { renderAuthView } from '../components/auth-view.js'
-import { renderAppShell } from '../layouts/app-shell.js?v=20261222-icons'
+import { renderAppShell } from '../layouts/app-shell.js?v=20261229-advanced-analysis'
 import { disposeNativeModule } from '../modules/module-registry.js?v=20261220-phase6-mdm'
 import { disposeArexChat } from '../modules/arex-chat.js?v=20261215-arex-voice'
 import {
@@ -347,6 +347,9 @@ window.addEventListener('arex:active-company-changed', () => {
     mountedRoute = ''
   }
   render()
+})
+window.addEventListener('arex:advanced-analysis-visibility-changed', () => {
+  if (authState.session) render()
 })
 
 void initializeAuth()

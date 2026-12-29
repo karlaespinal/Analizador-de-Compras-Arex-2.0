@@ -263,7 +263,7 @@ def _relationship_evidence(
     source_key = (source["source_id"], source_column)
     relationship_id = str(uuid5(NAMESPACE_URL, f"arex:{source_key!r}->{target_key!r}"))
     warnings = []
-    if coverage["target_duplicates"]:
+    if coverage["target_duplicates"] and cardinality != "1:N":
         warnings.append("La clave de destino contiene duplicados y puede multiplicar filas de origen.")
     if coverage["target_nulls"]:
         warnings.append(f"La clave de destino contiene {coverage['target_nulls']} valores nulos.")
@@ -332,7 +332,7 @@ def _relationship_evidence(
         "target_duplicates": coverage["target_duplicates"],
         "source_nulls": coverage["source_nulls"],
         "target_nulls": coverage["target_nulls"],
-        "risk_of_multiplication": bool(coverage["target_duplicates"] or cardinality == "N:N"),
+        "risk_of_multiplication": _multiplication_risk(coverage, cardinality, expected_cardinality),
         "sample_matches": sample_matches,
         "sample_unmatched": sample_unmatched,
         "warnings": warnings,
@@ -459,6 +459,14 @@ def score_single_relationship(
     )
 
 
+def _multiplication_risk(coverage, cardinality, expected):
+    """El riesgo se evalúa contra el lado uno previsto, no contra la posición del destino."""
+    required = expected or cardinality
+    return (cardinality == "N:N" or required == "N:N"
+            or (required in {"1:1", "1:N"} and coverage["source_duplicates"] > 0)
+            or (required in {"1:1", "N:1"} and coverage["target_duplicates"] > 0))
+
+
 def validate_key_relationship(
     source: pd.DataFrame,
     source_columns: list[str],
@@ -489,9 +497,9 @@ def validate_key_relationship(
     else:
         cardinality = "N:N"
     warnings = []
-    if coverage["target_duplicates"]:
+    if coverage["target_duplicates"] and (expected_cardinality or cardinality) != "1:N":
         warnings.append(f"La clave de destino tiene {coverage['target_duplicates']} duplicados.")
-    if coverage["source_duplicates"]:
+    if coverage["source_duplicates"] and (expected_cardinality or cardinality) != "N:1":
         warnings.append(f"La clave de origen tiene {coverage['source_duplicates']} duplicados.")
     if coverage["unmatched_records"]:
         warnings.append(f"{coverage['unmatched_records']} registros de origen no tienen correspondencia.")
@@ -501,7 +509,7 @@ def validate_key_relationship(
         warnings.append("La cardinalidad muchos a muchos requiere revisión explícita.")
     if expected_cardinality and cardinality != expected_cardinality:
         warnings.append(f"La cardinalidad observada ({cardinality}) no coincide con la indicada ({expected_cardinality}).")
-    risk = bool(coverage["target_duplicates"] or cardinality == "N:N")
+    risk = _multiplication_risk(coverage, cardinality, expected_cardinality)
     target_set = coverage["target_set"]
     source_counts = Counter(value for value in source_keys if value is not None)
     target_counts = Counter(value for value in target_keys if value is not None)

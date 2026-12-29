@@ -92,6 +92,13 @@ def test_consolidation_inspects_multiple_sheets_profiles_and_preserves_codes() -
         assert article_code["unique_values"] == 2
         assert article_code["null_count"] == 0
 
+        project_profiles = client.post(f"/api/v1/consolidation/projects/{project_id}/profile")
+        assert project_profiles.status_code == 200, project_profiles.text
+        profiles_by_name = {item["logical_name"]: item for item in project_profiles.json()["sources"]}
+        assert set(profiles_by_name) == {"Ventas", "Articulos"}
+        assert profiles_by_name["Ventas"]["row_count"] == 2
+        assert profiles_by_name["Articulos"]["column_count"] == 2
+
         detected = client.post(f"/api/v1/consolidation/projects/{project_id}/relationships/detect")
         assert detected.status_code == 200, detected.text
         assert any(
@@ -127,6 +134,111 @@ def test_consolidation_csv_keeps_leading_zeroes_and_reports_column_quality() -> 
         columns = {column["name"]: column for column in profile.json()["columns"]}
         assert columns["Existencia"]["null_count"] == 1
         assert columns["SKU"]["semantic_type"] == "identifier"
+    finally:
+        if project_id:
+            client.delete(f"/api/v1/consolidation/projects/{project_id}")
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+def test_automatic_report_endpoint_returns_a_draft_without_persisting_the_temporary_catalog() -> None:
+    client = _client_for("consolidation-auto-report-owner")
+    project_id = None
+    try:
+        project_id = _create_project(client, "Informe automático efímero")
+        csv_content = (
+            "Venta_Neta,Costo_de_Ventas,Familia,Vendedor_ID,Moneda\n"
+            "100.00,60.00,Filtros,1,DOP\n"
+            "200.00,100.00,Bombas,2,DOP\n"
+            "50.00,20.00,Filtros,1,DOP\n"
+        ).encode("utf-8")
+        added = client.post(
+            f"/api/v1/consolidation/projects/{project_id}/sources",
+            files=[("files", ("ventas.csv", csv_content, "text/csv"))],
+            data={"selections": json.dumps([{"file_index": 0, "logical_name": "Ventas", "header_row": 1}])},
+        )
+        assert added.status_code == 201, added.text
+
+        report = client.post(f"/api/v1/consolidation/projects/{project_id}/analytics/auto-report")
+        assert report.status_code == 200, report.text
+        payload = report.json()
+        assert payload["status"] == "ready"
+        assert payload["mode"] == "read_only_temporary_draft"
+        assert len(payload["widgets"]) == 3
+        kpi = next(widget for widget in payload["widgets"] if widget["kind"] == "kpi")
+        assert kpi["result"]["totals"]["Total de ventas netas · Ventas"] == "350.00"
+        assert kpi["result"]["totals"]["Beneficio bruto preliminar · Ventas"] == "170.00"
+
+        catalog = client.get(f"/api/v1/consolidation/projects/{project_id}/analytics/catalog")
+        assert catalog.status_code == 200, catalog.text
+        assert catalog.json()["catalog"]["measures"] == []
+        assert catalog.json()["catalog"]["dimensions"] == []
+    finally:
+        if project_id:
+            client.delete(f"/api/v1/consolidation/projects/{project_id}")
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+def test_project_indicator_availability_and_execution_are_revision_scoped_and_ephemeral() -> None:
+    client = _client_for("consolidation-indicator-owner")
+    project_id = None
+    try:
+        project_id = _create_project(client, "Disponibilidad KPI por proyecto")
+        csv_content = (
+            "Venta_Neta,Costo_Venta,Familia,Vendedor_ID,Moneda\n"
+            "100.00,60.00,Filtros,1,DOP\n"
+            "200.00,100.00,Bombas,2,DOP\n"
+            "50.00,20.00,Filtros,1,DOP\n"
+        ).encode("utf-8")
+        added = client.post(
+            f"/api/v1/consolidation/projects/{project_id}/sources",
+            files=[("files", ("ventas.csv", csv_content, "text/csv"))],
+            data={"selections": json.dumps([{"file_index": 0, "logical_name": "Ventas", "header_row": 1}])},
+        )
+        assert added.status_code == 201, added.text
+
+        evaluation_response = client.get(f"/api/v1/consolidation/projects/{project_id}/analytics/indicators")
+        assert evaluation_response.status_code == 200, evaluation_response.text
+        evaluation = evaluation_response.json()
+        assert len(evaluation["templates"]) == 57
+        assert evaluation["evaluation"]["mode"] == "read_only_temporary"
+        assert evaluation["measures"] == []
+        seller_sales = next(item for item in evaluation["templates"] if item["id"] == "seller.sales")
+        assert seller_sales["status"] == "available"
+        candidate = seller_sales["candidates"][0]
+        assert any(
+            item["seller_dimension"] and item["dimension_id"] == candidate["default_dimension_id"]
+            for item in candidate["eligible_dimensions"]
+        )
+
+        execution = client.post(
+            f"/api/v1/consolidation/projects/{project_id}/analytics/indicators/execute",
+            json={
+                "expected_revision": evaluation["revision"],
+                "candidate_id": candidate["candidate_id"],
+                "visualization": "table",
+            },
+        )
+        assert execution.status_code == 200, execution.text
+        result = execution.json()
+        assert result["status"] == "calculated_not_certified"
+        assert result["reconciliation"]["status"] == "matched"
+        assert {str(row["Vendedor_ID"]) for row in result["result"]["records"]} == {"1", "2"}
+        assert result["result"]["totals"][result["measure"]["name"]] == "350.00"
+
+        catalog = client.get(f"/api/v1/consolidation/projects/{project_id}/analytics/catalog")
+        assert catalog.status_code == 200, catalog.text
+        assert catalog.json()["catalog"]["measures"] == []
+        assert catalog.json()["catalog"]["dimensions"] == []
+
+        stale = client.post(
+            f"/api/v1/consolidation/projects/{project_id}/analytics/indicators/execute",
+            json={
+                "expected_revision": evaluation["revision"] + 1,
+                "candidate_id": candidate["candidate_id"],
+                "visualization": "table",
+            },
+        )
+        assert stale.status_code == 409
     finally:
         if project_id:
             client.delete(f"/api/v1/consolidation/projects/{project_id}")

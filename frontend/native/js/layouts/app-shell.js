@@ -2,6 +2,7 @@ import { renderNativeModule } from '../modules/module-registry.js?v=20261220-pha
 import { renderArexPage } from '../modules/arex-page.js'
 import { renderArexChat } from '../modules/arex-chat.js?v=20261215-arex-voice'
 import { getActiveCompany } from '../services/company-context.js'
+import { getAppearanceDraft } from '../services/appearance.js'
 
 function element(tagName, className = '', text = '') {
   const node = document.createElement(tagName)
@@ -40,6 +41,10 @@ const navigationGroups = [
     ['arex-ia', 'AREX IA', 'Asistente analítico de AREX.'],
   ] },
 ]
+
+const advancedAnalysisRoutes = new Set([
+  'consolidacion-datos', 'vendedores', 'edicion-datos', 'integracion-datos', 'analisis-ofertas', 'reportes',
+])
 
 const navigationIcons = {
   dashboard: 'M3 3h7v9H3z M14 3h7v5h-7z M3 16h7v5H3z M14 12h7v9h-7z',
@@ -152,10 +157,13 @@ export function renderAppShell(root, { route, user, accessToken, apiStatus, them
 
   const nav = element('nav', 'primary-nav')
   nav.setAttribute('aria-label', 'Navegación principal')
+  const showAdvancedAnalysis = getAppearanceDraft().advanced_analysis_visible
   for (const group of navigationGroups) {
+    const items = group.items.filter(([path]) => showAdvancedAnalysis || !advancedAnalysisRoutes.has(path))
+    if (!items.length) continue
     const groupNode = element('section', 'nav-group')
     groupNode.append(element('h2', 'nav-group-label', group.label))
-    for (const [path, label] of group.items) {
+    for (const [path, label] of items) {
       const link = element('a', `nav-link${route === path ? ' nav-link--active' : ''}`, label)
       link.prepend(navigationIcon(path))
       link.href = `#/` + path

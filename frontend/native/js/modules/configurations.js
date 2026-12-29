@@ -60,6 +60,16 @@ let arexProviderConfigToken = ''
 let arexProviderConfig = null
 let arexProviderConfigRequest = null
 let arexProviderConfigRevision = 0
+const arexAutonomyPanels = new Set()
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('arex:active-company-changed', () => {
+    for (const entry of [...arexAutonomyPanels]) {
+      if (!entry.panel.isConnected) arexAutonomyPanels.delete(entry)
+      else entry.refresh()
+    }
+  })
+}
 
 function loadArexProviderConfig(token, refresh = false) {
   if (token !== arexProviderConfigToken) {
@@ -604,6 +614,32 @@ function renderAppearanceSettings(current, container) {
   sizeSection.append(sizeRow, element('p', 'appearance-help', 'La escala mantiene las proporciones de títulos, navegación, formularios, tablas, indicadores y gráficos.'))
   section.append(sizeSection)
 
+  const advancedSection = element('section', 'advanced-analysis-settings')
+  advancedSection.append(
+    element('h3', '', 'Análisis Avanzado'),
+    element('p', 'appearance-help', 'Elige si quieres mostrar estas áreas en el menú lateral. Esta preferencia solo cambia la navegación; no cambia tus permisos.'),
+  )
+  const advancedCheckbox = document.createElement('input')
+  advancedCheckbox.type = 'checkbox'
+  advancedCheckbox.checked = appearance.advanced_analysis_visible
+  advancedCheckbox.disabled = current.appearanceSaving
+  advancedCheckbox.setAttribute('aria-label', 'Mostrar Consolidación de Datos y módulos avanzados')
+  advancedCheckbox.addEventListener('change', () => {
+    setAppearanceDraft({ advanced_analysis_visible: advancedCheckbox.checked })
+    current.appearanceNotice = 'Vista previa aplicada al menú. Guarda preferencias para conservarla en tu perfil.'
+    current.appearanceError = ''
+    render(container)
+    window.dispatchEvent(new Event('arex:advanced-analysis-visibility-changed'))
+  })
+  const advancedToggle = element('label', 'advanced-analysis-toggle')
+  advancedToggle.append(advancedCheckbox, element('span', '', 'Mostrar Consolidación de Datos y módulos avanzados'))
+  advancedSection.append(advancedToggle)
+  advancedSection.append(element(
+    'p', 'advanced-analysis-modules',
+    'Incluye: Vendedores, Edición de datos, Integración de datos, Análisis de ofertas y Presentaciones y reportes.',
+  ))
+  section.append(advancedSection)
+
   const preview = element('section', 'appearance-preview')
   preview.append(element('span', 'data-native-eyebrow', 'VISTA PREVIA'), element('h3', '', 'Lectura clara para tu trabajo diario'))
   preview.append(element('p', 'appearance-preview-subtitle', 'Resumen de actividad · Hoy'), element('p', 'appearance-preview-paragraph', 'AREX organiza los datos importantes y mantiene una jerarquía legible en cada módulo.'))
@@ -874,6 +910,7 @@ function renderArexProviders(token) {
   const status = element('p', 'arex-gemini-status', 'Consultando proveedores…')
   const connections = element('div')
   const preferences = element('div')
+  const autonomyPanel = element('section', 'arex-autonomy')
   const api = '/api/v1/arex/configuration'
   const names = { gemini: 'Google Gemini', openai: 'OpenAI', claude: 'Claude (Anthropic)' }
   const options = Object.entries(names).map(([value, label]) => ({ value, label }))
@@ -898,7 +935,160 @@ function renderArexProviders(token) {
   key.addEventListener('input', preview)
   preview()
 
+  let autonomyRevision = 0
+  let autonomyState = null
+  let consentPending = false
+  let autonomyConfig = null
+
+  function paintAutonomy(config, authorization, companyId) {
+    autonomyPanel.replaceChildren(
+      element('h3', '', 'Autonomía del asistente'),
+      element('p', 'arex-autonomy-description', 'AREX prioriza las herramientas locales y usa el proveedor personal solo para interpretar solicitudes semánticas abiertas. Los cálculos y consultas se ejecutan en el backend.'),
+    )
+    const currentProvider = config.providers?.[config.provider]
+    const currentModel = currentProvider?.model || config.model || 'Modelo no seleccionado'
+    autonomyPanel.append(element('p', 'arex-autonomy-provider',
+      `Proveedor: ${currentProvider?.label || names[config.provider] || config.provider} · Modelo: ${currentModel}`))
+    autonomyPanel.append(element('p', 'arex-autonomy-key-state', authorization?.personal_key_configured
+      ? 'API Key personal disponible en esta sesión del servidor; no se guarda en la autorización.'
+      : 'API Key personal no disponible. Configúrala y pruébala antes de autorizar.'))
+    const details = document.createElement('details')
+    details.append(element('summary', '', 'Revisar el alcance de la autorización'))
+    details.append(element('p', '', 'La planificación autorizada se limita a consultas semánticas: puede enviar tu pregunta, metadatos de esquema y el contexto analítico estructurado de esta conversación (medidas, dimensiones, filtros y períodos).'))
+    details.append(element('p', '', 'No se envían filas, valores de celdas, API Keys ni audio por esta autorización. La autorización de planificación no habilita transcripción de voz, escrituras, transformaciones destructivas, publicación ni administración.'))
+    autonomyPanel.append(details)
+
+    const autonomyStatus = element('p', 'arex-gemini-status')
+    autonomyStatus.setAttribute('role', 'status')
+    const enabled = document.createElement('input')
+    enabled.type = 'checkbox'
+    enabled.checked = authorization?.authorized === true || consentPending
+    enabled.setAttribute('role', 'switch')
+    enabled.setAttribute('aria-label', 'Activar planificación inteligente')
+    enabled.disabled = !authorization?.gate_enabled
+      || (!authorization?.personal_key_configured && !authorization?.authorized)
+    const enabledLabel = element('label', 'arex-autonomy-toggle')
+    enabledLabel.append(enabled, element('span', '', 'Activar planificación inteligente'))
+    autonomyPanel.append(enabledLabel)
+
+    if (!authorization?.gate_enabled) {
+      autonomyStatus.textContent = 'F6 está desactivado; la planificación semántica solo se habilita en el perfil local de desarrollo.'
+      autonomyStatus.dataset.state = 'info'
+      consentPending = false
+    } else if (authorization?.status === 'authorized') {
+      autonomyStatus.textContent = authorization.personal_key_configured
+        ? `Autorización vigente desde ${authorization.granted_at || 'la fecha registrada'} para ${authorization.provider} · ${authorization.model}.`
+        : 'La autorización está guardada, pero debes configurar de nuevo tu API Key personal en esta sesión del servidor.'
+      autonomyStatus.dataset.state = authorization.personal_key_configured ? 'success' : 'info'
+      consentPending = false
+    } else if (authorization?.status === 'renew_consent') {
+      autonomyStatus.textContent = 'Cambió el proveedor, modelo o alcance autorizado. Revisa y acepta de nuevo las condiciones vigentes.'
+      autonomyStatus.dataset.state = 'info'
+    } else {
+      autonomyStatus.textContent = authorization?.personal_key_configured
+        ? 'Planificación inteligente desactivada. Actívala para revisar y aceptar el alcance una sola vez.'
+        : 'Primero configura y valida una API Key personal para el proveedor seleccionado.'
+      autonomyStatus.dataset.state = 'info'
+    }
+    autonomyPanel.append(autonomyStatus)
+
+    let consent = null
+    let save = null
+    if (consentPending && authorization?.authorized !== true) {
+      consent = document.createElement('input')
+      consent.type = 'checkbox'
+      consent.checked = false
+      consent.setAttribute('aria-label', 'Acepto el alcance de planificación de AREX')
+      const consentLabel = element('label', 'arex-autonomy-consent')
+      consentLabel.append(consent, element('span', '', 'Autorizo permanentemente este alcance para esta empresa, proveedor y modelo, hasta que lo revoque o cambien las condiciones.'))
+      save = button('Guardar autorización', 'data-native-button data-native-button--outline', () => {
+        if (!consent.checked || !authorization?.personal_key_configured) return
+        void saveAutonomy(config, companyId, true, true)
+      })
+      save.disabled = !consent.checked || !authorization?.personal_key_configured || !authorization?.gate_enabled
+      consent.addEventListener('change', () => {
+        save.disabled = !consent.checked || !authorization?.personal_key_configured || !authorization?.gate_enabled
+      })
+      autonomyPanel.append(consentLabel, save)
+    }
+
+    enabled.addEventListener('change', () => {
+      if (enabled.checked) {
+        if (authorization?.authorized) return
+        consentPending = true
+        paintAutonomy(config, authorization, companyId)
+      } else if (authorization?.authorized) {
+        if (window.confirm('¿Revocar ahora la autorización persistente de planificación para esta empresa?')) {
+          void saveAutonomy(config, companyId, false, false)
+        } else {
+          paintAutonomy(config, authorization, companyId)
+        }
+      } else {
+        consentPending = false
+        paintAutonomy(config, authorization, companyId)
+      }
+    })
+    if (authorization?.authorized) {
+      autonomyPanel.append(button('Revocar autorización', 'data-native-button data-native-button--outline', () => {
+        if (window.confirm('¿Revocar ahora la autorización persistente de planificación para esta empresa?')) {
+          void saveAutonomy(config, companyId, false, false)
+        }
+      }))
+    }
+  }
+
+  async function renderAutonomy(config) {
+    const revision = ++autonomyRevision
+    const companyId = getActiveCompanyId()
+    if (!companyId) {
+      autonomyPanel.replaceChildren(element('h3', '', 'Autonomía del asistente'),
+        element('p', 'arex-gemini-status', 'Selecciona una empresa activa para consultar o configurar su autorización.'))
+      return
+    }
+    autonomyPanel.replaceChildren(element('h3', '', 'Autonomía del asistente'),
+      element('p', 'arex-gemini-status', 'Consultando autorización de esta empresa…'))
+    try {
+      const authorization = await requestApi(`${api}/autonomy?company_id=${encodeURIComponent(companyId)}`, { token })
+      if (revision !== autonomyRevision) return
+      autonomyState = authorization
+      consentPending = false
+      paintAutonomy(config, authorization, companyId)
+    } catch (error) {
+      if (revision !== autonomyRevision) return
+      autonomyPanel.replaceChildren(element('h3', '', 'Autonomía del asistente'),
+        element('p', 'arex-gemini-status', error.message || 'No se pudo consultar la autorización de AREX.'))
+    }
+  }
+
+  arexAutonomyPanels.add({
+    panel: autonomyPanel,
+    refresh: () => { if (autonomyConfig) void renderAutonomy(autonomyConfig) },
+  })
+
+  async function saveAutonomy(config, companyId, enabled, explicitConsent) {
+    autonomyPanel.inert = true
+    try {
+      const authorization = await requestApi(`${api}/autonomy`, {
+        method: 'PUT', token,
+        body: { company_id: companyId, enabled, explicit_consent: explicitConsent, consent_version: 'arex-planning-v1' },
+      })
+      autonomyState = authorization
+      consentPending = false
+      window.dispatchEvent(new Event('arex:gemini-config-changed'))
+      paintAutonomy(config, authorization, companyId)
+    } catch (error) {
+      consentPending = enabled
+      paintAutonomy(config, autonomyState, companyId)
+      const message = element('p', 'arex-gemini-status', error.message || 'No se pudo actualizar la autorización de AREX.')
+      message.dataset.state = 'error'
+      autonomyPanel.append(message)
+    } finally {
+      autonomyPanel.inert = false
+    }
+  }
+
   function show(config) {
+    autonomyConfig = config
     const available = options.filter(o => config.providers[o.value].configured)
     connections.replaceChildren()
     for (const { value } of options) {
@@ -911,7 +1101,10 @@ function renderArexProviders(token) {
       }
     }
     preferences.replaceChildren()
-    if (!available.length) return
+    if (!available.length) {
+      void renderAutonomy(config)
+      return
+    }
     const primary = selectInput('arex-provider', available, config.provider,
       config.configured ? {} : { placeholder: 'Selecciona un proveedor' })
     const model = selectInput('arex-model', [], '')
@@ -936,8 +1129,9 @@ function renderArexProviders(token) {
     sync()
     preferences.append(field('Proveedor principal', primary), field('Modelo', model), field('Respaldo automático', fallback),
       field('Transcripción de voz', voice),
-      element('p', 'projected-settings-source', 'Al cambiar de proveedor se conserva el historial. Si activas el respaldo, podrá recibir tu consulta, historial y contexto o el audio si admite voz. Claude necesita Gemini u OpenAI para transcribir.'),
+      element('p', 'projected-settings-source', 'El consentimiento de planificación se limita al proveedor principal y no autoriza el respaldo automático ni el envío de audio. La transcripción de voz mantiene su configuración y controles separados. Claude necesita Gemini u OpenAI para transcribir.'),
       save)
+    void renderAutonomy(config)
   }
 
   async function update(path = '', method = 'GET', payload) {
@@ -974,7 +1168,7 @@ function renderArexProviders(token) {
     preview()
     update('/test', 'POST', { provider: provider.value, api_key })
   })
-  body.append(status, connections, preferences, providerField, wrap, hint, check,
+  body.append(status, connections, preferences, providerField, wrap, hint, check, autonomyPanel,
     element('p', 'projected-settings-source', 'Las claves personales y preferencias se guardan en la memoria del servidor para tu usuario hasta que se reinicie.'))
   panel.append(element('div', 'arex-gemini-heading', 'Agente AREX · Proveedores de IA'), body)
   card.append(panel, renderAgentCapabilities(token))

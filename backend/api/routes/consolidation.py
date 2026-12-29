@@ -53,7 +53,14 @@ from backend.schemas.consolidation_transformations import (
 from backend.schemas.consolidation_analytics import (
     AnalyticsCatalogUpdateRequest,
     AnalyticsDrillThroughRequest,
+    AnalyticsIndicatorAvailabilityResponse,
     AnalyticsIndicatorConfigureRequest,
+    AnalyticsIndicatorDraftCreateRequest,
+    AnalyticsIndicatorDraftUpdateRequest,
+    AnalyticsIndicatorExecuteRequest,
+    AnalyticsIndicatorExecuteResponse,
+    AnalyticsMeasureApprovalRequest,
+    AnalyticsMeasureArchiveRequest,
     AnalyticsQueryRequest,
     AnalyticsQueryResponse,
     AnalyticsSavedQueryDeleteRequest,
@@ -76,6 +83,9 @@ from backend.services.consolidation import modeler as modeler_service
 from backend.services.consolidation import transforms as transform_service
 from backend.services.consolidation import executions as execution_service
 from backend.services.consolidation.analytics import engine as analytics_engine
+from backend.services.consolidation.analytics import automatic_report as analytics_automatic_report
+from backend.services.consolidation.analytics import indicator_availability as analytics_indicator_availability
+from backend.services.consolidation.analytics import indicator_drafts as analytics_indicator_drafts
 from backend.services.consolidation.analytics.catalog import validate_catalog
 from backend.services.consolidation.analytics.indicators import compile_indicator, get_template, list_indicators
 from backend.services.consolidation.analytics.cache import clear as clear_analytics_cache
@@ -339,8 +349,21 @@ def update_data_model(
             raise ConsolidationError("Una o más tablas no pertenecen a las fuentes disponibles del proyecto.", 422)
         return project_service.update_model_configuration(
             project_id, current_user["id"], company_id,
-            request.model_dump(include={"tables", "viewport"}), request.expected_revision,
+            request.model_dump(include={"tables", "viewport", "auto_generated"}), request.expected_revision,
         )
+    except ConsolidationError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/model/auto-build",
+             dependencies=[Depends(authorize_company_write_context)])
+def build_automatic_data_model(
+    project_id: str,
+    company_id: str | None = Header(default=None, alias="X-AREX-Company"),
+    current_user: dict[str, str] = Depends(get_current_user),
+) -> dict:
+    try:
+        return modeler_service.build_automatic_model(project_id, current_user["id"], company_id)
     except ConsolidationError as exc:
         raise _http_error(exc) from exc
 
@@ -975,7 +998,8 @@ def read_analytics_catalog(
         raise _http_error(exc) from exc
 
 
-@router.get("/projects/{project_id}/analytics/indicators", dependencies=[Depends(authorize_company_context)])
+@router.get("/projects/{project_id}/analytics/indicators", response_model=AnalyticsIndicatorAvailabilityResponse,
+            dependencies=[Depends(authorize_company_context)])
 def read_analytics_indicators(
     project_id: str,
     company_id: str | None = Header(default=None, alias="X-AREX-Company"),
@@ -983,19 +1007,186 @@ def read_analytics_indicators(
 ) -> dict:
     try:
         context = project_service.get_semantic_catalog(project_id, current_user["id"], company_id)
-        catalog = context["catalog"]
-        return {
-            "project_id": project_id,
-            "revision": context["revision"],
-            "categories": ["Ventas", "Finanzas", "Inventario", "Compras", "Vendedores", "Planificación"],
-            "templates": list_indicators(catalog),
-            "measures": [
-                {key: item.get(key) for key in ("measure_id", "name", "description", "unit", "currency", "aggregation_type", "active")}
-                for item in catalog.get("measures", []) if item.get("active") is True
-            ],
-        }
+        sources = project_service.list_project_sources(project_id, current_user["id"], company_id)
+        relationships = project_service.list_project_relationships(project_id, current_user["id"], company_id)
+        evaluation = analytics_indicator_availability.evaluate_project_indicators(
+            catalog=context["catalog"], sources=sources, relationships=relationships,
+            source_loader=_source_loader(project_id, current_user["id"], company_id),
+            project_id=project_id, owner_id=current_user["id"], company_id=company_id,
+            revision=context["revision"],
+        )
+        latest = project_service.get_semantic_catalog(project_id, current_user["id"], company_id)
+        if latest["revision"] != context["revision"]:
+            raise ConsolidationError("Las fuentes o el catálogo cambiaron durante la evaluación; vuelve a cargar los indicadores.", 409)
+        return evaluation
     except ConsolidationError as exc:
         raise _http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/analytics/indicators/execute", response_model=AnalyticsIndicatorExecuteResponse,
+             dependencies=[Depends(authorize_company_context)])
+def execute_analytics_indicator(
+    project_id: str,
+    request: AnalyticsIndicatorExecuteRequest,
+    company_id: str | None = Header(default=None, alias="X-AREX-Company"),
+    current_user: dict[str, str] = Depends(get_current_user),
+) -> dict:
+    owner_id = current_user["id"]
+    source_loader = _source_loader(project_id, owner_id, company_id)
+    try:
+        context = project_service.get_semantic_catalog(project_id, owner_id, company_id)
+        if context["revision"] != request.expected_revision:
+            raise ConsolidationError("El proyecto cambió; actualiza la disponibilidad de KPIs antes de ejecutar.", 409)
+        sources = project_service.list_project_sources(project_id, owner_id, company_id)
+        relationships = project_service.list_project_relationships(project_id, owner_id, company_id)
+        prepared = analytics_indicator_availability.prepare_project_indicators(
+            catalog=context["catalog"], sources=sources, relationships=relationships,
+            source_loader=source_loader, project_id=project_id, owner_id=owner_id,
+            company_id=company_id, revision=context["revision"],
+        )
+        latest = project_service.get_semantic_catalog(project_id, owner_id, company_id)
+        with analytics_engine.query_slot():
+            result = analytics_indicator_availability.execute_project_indicator(
+                prepared=prepared, candidate_id=request.candidate_id,
+                expected_revision=request.expected_revision, current_revision=latest["revision"],
+                dimension_id=request.dimension_id, visualization=request.visualization,
+                source_loader=source_loader, owner_id=owner_id, company_id=company_id,
+                project_id=project_id,
+            )
+        latest = project_service.get_semantic_catalog(project_id, owner_id, company_id)
+        if latest["revision"] != request.expected_revision:
+            raise ConsolidationError("El proyecto cambió durante la consulta; descarta el resultado y vuelve a ejecutarlo.", 409)
+        return result
+    except analytics_engine.AnalyticsQueryError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except ConsolidationError as exc:
+        raise _http_error(exc) from exc
+    except (DataSessionError, TypeError, ValueError) as exc:
+        raise _http_error(exc) from exc
+
+
+def _prepare_indicator_draft_context(
+    project_id: str, owner_id: str, company_id: str | None, expected_revision: int,
+):
+    project = project_service.get_project(project_id, owner_id, company_id)
+    if project.get("storage_mode") != "persistent":
+        raise ConsolidationError("Guarda el proyecto de Consolidación antes de guardar KPIs como borradores.", 409)
+    context = project_service.get_semantic_catalog(project_id, owner_id, company_id)
+    if context["revision"] != expected_revision:
+        raise ConsolidationError("El proyecto cambió; actualiza los KPIs disponibles antes de guardar el borrador.", 409)
+    sources = project_service.list_project_sources(project_id, owner_id, company_id)
+    relationships = project_service.list_project_relationships(project_id, owner_id, company_id)
+    prepared = analytics_indicator_availability.prepare_project_indicators(
+        catalog=context["catalog"], sources=sources, relationships=relationships,
+        source_loader=_source_loader(project_id, owner_id, company_id),
+        project_id=project_id, owner_id=owner_id, company_id=company_id, revision=context["revision"],
+    )
+    latest = project_service.get_semantic_catalog(project_id, owner_id, company_id)
+    if latest["revision"] != expected_revision:
+        raise ConsolidationError("El proyecto cambió durante la validación del borrador; vuelve a cargar los KPIs.", 409)
+    return prepared
+
+
+@router.get("/projects/{project_id}/analytics/indicator-drafts",
+            dependencies=[Depends(authorize_company_context)])
+def read_analytics_indicator_drafts(
+    project_id: str,
+    company_id: str | None = Header(default=None, alias="X-AREX-Company"),
+    current_user: dict[str, str] = Depends(get_current_user),
+) -> dict:
+    try:
+        project = project_service.get_project(project_id, current_user["id"], company_id)
+        if project.get("storage_mode") != "persistent":
+            raise ConsolidationError("Los borradores KPI requieren un proyecto persistente.", 409)
+        context = project_service.get_semantic_catalog(project_id, current_user["id"], company_id)
+        return analytics_indicator_drafts.list_indicator_drafts(
+            current_user["id"], company_id, project_id, context["revision"],
+        )
+    except analytics_indicator_drafts.IndicatorDraftError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except ConsolidationError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/analytics/indicator-drafts", status_code=201,
+             dependencies=[Depends(authorize_company_write_context)])
+def create_analytics_indicator_draft(
+    project_id: str,
+    request: AnalyticsIndicatorDraftCreateRequest,
+    company_id: str | None = Header(default=None, alias="X-AREX-Company"),
+    current_user: dict[str, str] = Depends(get_current_user),
+) -> dict:
+    try:
+        prepared = _prepare_indicator_draft_context(
+            project_id, current_user["id"], company_id, request.expected_project_revision,
+        )
+        items = analytics_indicator_availability.validate_indicator_draft_items(
+            prepared, [item.model_dump(mode="json") for item in request.items],
+        )
+        result = analytics_indicator_drafts.create_indicator_draft(
+            current_user["id"], company_id, project_id, name=request.name,
+            project_revision=request.expected_project_revision, items=items,
+        )
+        latest = project_service.get_semantic_catalog(project_id, current_user["id"], company_id)
+        result["stale"] = latest["revision"] != request.expected_project_revision
+        return result
+    except analytics_indicator_drafts.IndicatorDraftError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except (ConsolidationError, DataSessionError, TypeError, ValueError) as exc:
+        raise _http_error(exc) from exc
+
+
+@router.put("/projects/{project_id}/analytics/indicator-drafts/{draft_id}",
+            dependencies=[Depends(authorize_company_write_context)])
+def update_analytics_indicator_draft(
+    project_id: str,
+    draft_id: UUID,
+    request: AnalyticsIndicatorDraftUpdateRequest,
+    company_id: str | None = Header(default=None, alias="X-AREX-Company"),
+    current_user: dict[str, str] = Depends(get_current_user),
+) -> dict:
+    try:
+        prepared = _prepare_indicator_draft_context(
+            project_id, current_user["id"], company_id, request.expected_project_revision,
+        )
+        items = analytics_indicator_availability.validate_indicator_draft_items(
+            prepared, [item.model_dump(mode="json") for item in request.items],
+        )
+        result = analytics_indicator_drafts.update_indicator_draft(
+            current_user["id"], company_id, project_id, str(draft_id),
+            expected_draft_revision=request.expected_draft_revision, name=request.name,
+            project_revision=request.expected_project_revision, items=items,
+        )
+        latest = project_service.get_semantic_catalog(project_id, current_user["id"], company_id)
+        result["stale"] = latest["revision"] != request.expected_project_revision
+        return result
+    except analytics_indicator_drafts.IndicatorDraftError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except (ConsolidationError, DataSessionError, TypeError, ValueError) as exc:
+        raise _http_error(exc) from exc
+
+
+@router.delete("/projects/{project_id}/analytics/indicator-drafts/{draft_id}", status_code=204,
+               dependencies=[Depends(authorize_company_write_context)])
+def delete_analytics_indicator_draft(
+    project_id: str,
+    draft_id: UUID,
+    expected_revision: int = Query(ge=1),
+    company_id: str | None = Header(default=None, alias="X-AREX-Company"),
+    current_user: dict[str, str] = Depends(get_current_user),
+) -> Response:
+    try:
+        project = project_service.get_project(project_id, current_user["id"], company_id)
+        if project.get("storage_mode") != "persistent":
+            raise ConsolidationError("Los borradores KPI requieren un proyecto persistente.", 409)
+        analytics_indicator_drafts.delete_indicator_draft(
+            current_user["id"], company_id, project_id, str(draft_id), expected_revision,
+        )
+    except IndicatorDraftError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except ConsolidationError as exc:
+        raise _http_error(exc) from exc
+    return Response(status_code=204)
 
 
 @router.post("/projects/{project_id}/analytics/indicators/preview", dependencies=[Depends(authorize_company_context)])
@@ -1118,14 +1309,58 @@ def update_analytics_catalog(
     current_user: dict[str, str] = Depends(get_current_user),
 ) -> dict:
     try:
+        catalog_request = request.model_dump(exclude={"expected_revision"})
+        project_service.validate_semantic_catalog_governance(
+            project_id, current_user["id"], company_id, catalog_request, request.expected_revision,
+        )
         sources = project_service.list_project_sources(project_id, current_user["id"], company_id)
         relationships = project_service.list_project_relationships(project_id, current_user["id"], company_id)
-        catalog = validate_catalog(request.model_dump(exclude={"expected_revision"}), sources)
+        catalog = validate_catalog(catalog_request, sources)
         for saved_query in catalog["saved_queries"]:
             query = AnalyticsQueryRequest.model_validate(saved_query["query"])
             analytics_engine.build_query_plan(catalog, relationships, sources, query.model_dump(mode="json"))
         result = project_service.save_semantic_catalog(
             project_id, current_user["id"], company_id, catalog, request.expected_revision,
+        )
+        clear_analytics_cache()
+        return {"project_id": project_id, **result}
+    except (ConsolidationError, TypeError, ValueError) as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/analytics/measures/approve",
+             dependencies=[Depends(authorize_company_write_context)])
+def approve_analytics_measures(
+    project_id: str,
+    request: AnalyticsMeasureApprovalRequest,
+    company_id: str | None = Header(default=None, alias="X-AREX-Company"),
+    current_user: dict[str, str] = Depends(get_current_user),
+) -> dict:
+    try:
+        result = project_service.approve_semantic_measures(
+            project_id, current_user["id"], company_id,
+            [item.model_dump() for item in request.measures],
+            request.expected_revision,
+        )
+        clear_analytics_cache()
+        return {"project_id": project_id, **result}
+    except (ConsolidationError, TypeError, ValueError) as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/analytics/measures/{measure_id}/archive",
+             dependencies=[Depends(authorize_company_write_context)])
+def archive_analytics_measure(
+    project_id: str,
+    measure_id: str,
+    request: AnalyticsMeasureArchiveRequest,
+    company_id: str | None = Header(default=None, alias="X-AREX-Company"),
+    current_user: dict[str, str] = Depends(get_current_user),
+) -> dict:
+    try:
+        result = project_service.archive_approved_semantic_measure(
+            project_id, current_user["id"], company_id, measure_id,
+            request.expected_measure_version, request.expected_revision,
         )
         clear_analytics_cache()
         return {"project_id": project_id, **result}
@@ -1148,6 +1383,37 @@ def validate_analytics_query(
             context["catalog"], relationships, sources, request.model_dump(mode="json"),
         )
         return {"project_id": project_id, "revision": context["revision"], "valid": True, "plan": plan}
+    except analytics_engine.AnalyticsQueryError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except (ConsolidationError, DataSessionError, TypeError, ValueError) as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/analytics/auto-report", dependencies=[Depends(authorize_company_context)])
+def generate_automatic_analytics_report(
+    project_id: str,
+    company_id: str | None = Header(default=None, alias="X-AREX-Company"),
+    current_user: dict[str, str] = Depends(get_current_user),
+) -> dict:
+    owner_id = current_user["id"]
+    try:
+        context = project_service.get_semantic_catalog(project_id, owner_id, company_id)
+        sources = project_service.list_project_sources(project_id, owner_id, company_id)
+        relationships = project_service.list_project_relationships(project_id, owner_id, company_id)
+        report = analytics_automatic_report.generate_automatic_report(
+            catalog=context["catalog"],
+            sources=sources,
+            relationships=relationships,
+            source_loader=_source_loader(project_id, owner_id, company_id),
+            owner_id=owner_id,
+            company_id=company_id,
+            project_id=project_id,
+            revision=context["revision"],
+        )
+        latest = project_service.get_semantic_catalog(project_id, owner_id, company_id)
+        if latest["revision"] != context["revision"]:
+            raise ConsolidationError("Las fuentes o el catálogo cambiaron durante el borrador automático; vuelve a ejecutarlo.", 409)
+        return report
     except analytics_engine.AnalyticsQueryError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except (ConsolidationError, DataSessionError, TypeError, ValueError) as exc:

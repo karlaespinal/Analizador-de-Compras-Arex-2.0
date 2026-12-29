@@ -40,7 +40,8 @@ class _AppearanceQuery:
             self.store[self.values["usuario_id"]] = self.values
             return _Result([self.values])
         row = self.store.get(self.filters["usuario_id"])
-        return _Result([{key: row[key] for key in ("font_family", "base_size_px")} ] if row else [])
+        selected = ("font_family", "base_size_px", "advanced_analysis_visible")
+        return _Result([{key: row[key] for key in selected}] if row else [])
 
 
 class _Client:
@@ -62,20 +63,26 @@ def test_appearance_preferences_are_isolated_by_user(monkeypatch):
     user_a = {"id": "user-a", "access_token": "token-a"}
     user_b = {"id": "user-b", "access_token": "token-b"}
     saved_a = appearance.save_appearance(
-        user_a, AppearancePreferences(font_family="Roboto", base_size_px=18),
+        user_a, AppearancePreferences(font_family="Roboto", base_size_px=18, advanced_analysis_visible=True),
     )
 
-    assert saved_a == {"font_family": "Roboto", "base_size_px": 18}
+    assert saved_a == {"font_family": "Roboto", "base_size_px": 18, "advanced_analysis_visible": True}
     assert appearance.read_appearance(user_a) == saved_a
     assert appearance.read_appearance(user_b) == AppearancePreferences().model_dump()
 
-    appearance.save_appearance(user_b, AppearancePreferences(font_family="Lato", base_size_px=12))
+    appearance.save_appearance(
+        user_b, AppearancePreferences(font_family="Lato", base_size_px=12, advanced_analysis_visible=False),
+    )
     assert appearance.read_appearance(user_a) == saved_a
-    assert appearance.read_appearance(user_b) == {"font_family": "Lato", "base_size_px": 12}
+    assert appearance.read_appearance(user_b) == {
+        "font_family": "Lato", "base_size_px": 12, "advanced_analysis_visible": False,
+    }
 
 
 def test_appearance_schema_restricts_font_names_and_size_steps():
-    assert AppearancePreferences(font_family="System Default", base_size_px=20).base_size_px == 20
+    preferences = AppearancePreferences(font_family="System Default", base_size_px=20, advanced_analysis_visible=True)
+    assert preferences.base_size_px == 20
+    assert preferences.advanced_analysis_visible is True
 
     for invalid in (
         {"font_family": "Comic Sans"},

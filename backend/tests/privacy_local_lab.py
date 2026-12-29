@@ -48,14 +48,28 @@ def check_catalog(db, *, complete):
         cursor.execute("set transaction read only")
         state = cursor.execute(sql).fetchone()
     assert state["read_only"] == "on" and state["unsafe_private_tables"] == 0, state
-    assert state["access_function"] and state["consolidation_policies"] == 6, state
+    draft_table = db.execute(
+        "select to_regclass('arex_agent.consolidation_indicator_drafts') is not null"
+    ).fetchone()[0]
+    expected_policies = 8 if complete and draft_table else 6
+    assert state["access_function"] and state["consolidation_policies"] == expected_policies, state
     assert state["privacy_grants"] and state["privacy_rpc"], state
-    assert state["private_tables"] == (23 if complete else 6), state
+    expected_private_tables = (24 if draft_table else 23) if complete else 6
+    assert state["private_tables"] == expected_private_tables, state
     for key in ("appearance", "privacy_hook", "blocked_guard"):
         assert state[key] is complete, state
 
 
-def lab(*, partial=False):
+def lab(*, partial=False, reconcile=False, stage_d=False, f4=False, f5=False):
+    f4 = f4 or f5
+    if f4:
+        if (partial or reconcile or stage_d or not __debug__ or os.getenv("DOCKER_HOST")
+                or not docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}").startswith("npipe:////./pipe/docker")):
+            raise ValueError("F4 exige Docker Desktop local, aserciones y ejecución exclusiva.")
+    if stage_d and (partial or reconcile or not __debug__):
+        raise ValueError("Usa --stage-d por separado y con las aserciones habilitadas.")
+    if reconcile:
+        partial = True
     os.environ["PYTHON_DOTENV_DISABLED"] = "1"
     from fastapi.testclient import TestClient
     from backend.main import create_app
@@ -115,6 +129,9 @@ def lab(*, partial=False):
               $$select (auth.jwt()->>'sub')::uuid$$;
         """)
         migrations = sorted(MIGRATIONS.glob("*.sql"))
+        if reconcile:
+            from backend.tests.reconciliation_lab import checked_plan, rehearse
+            checked_plan(migrations)
         first_privacy = MIGRATIONS / "20261222000100_user_privacy_acceptances.sql"
         split = migrations.index(first_privacy)
         # Segundo escenario: instalar primero solo los módulos presentes en el corte remoto.
@@ -141,6 +158,16 @@ def lab(*, partial=False):
         runtime_dsn = f"postgresql://privacy_lab_runtime:{pwd}@127.0.0.1:{port}/postgres"
         stack.enter_context(patch.dict(os.environ, AREX_AGENT_DATABASE_URL=runtime_dsn))
         from backend.services.arex_agent import storage
+        if f4:
+            from backend.tests.arex_f4_lab import exercise
+            uid2, _ = account("bob", pwd, True)
+            with patch.dict(os.environ, AREX_F4_LOCAL="1", AREX_F5_LOCAL="1" if f5 else "0"):
+                exercise(db, uid, uid2)
+            return
+        if reconcile:
+            rehearse(db, uid, migrations)
+            check_catalog(db, complete=True)
+            return
         if partial:
             check_catalog(db, complete=False)
             # Consulta sin filas en la base sintética. Comprobar el diagnóstico y la reversión.
@@ -154,12 +181,14 @@ def lab(*, partial=False):
             with storage.transaction(uid, None) as (runtime, _):
                 runtime.execute("select 1 from arex_agent.consolidation_relationships limit 0")
             print("OK esquema parcial, objeto ausente 503 y reutilización tras rollback")
-        for migration in deferred + migrations[split + 1:]:
-            db.execute(migration.read_text(encoding="utf-8"))
-        check_catalog(db, complete=True)
+        if not stage_d:
+            for migration in deferred + migrations[split + 1:]:
+                db.execute(migration.read_text(encoding="utf-8"))
+            check_catalog(db, complete=True)
         with storage.transaction(uid, None) as (runtime, _):
             runtime.execute("select 1 from arex_agent.published_models limit 0")
-        print("OK catálogo", "actualización parcial" if partial else "instalación limpia")
+        scenario = "etapa C antes del cambio" if stage_d else ("actualización parcial" if partial else "instalación limpia")
+        print("OK catálogo", scenario)
         assert db.execute("select count(*) from public.user_privacy_acceptances").fetchone()[0] == 0
         rest_port = start(stack, net, "rest", "public.ecr.aws/supabase/postgrest:v16.8", 3000, {
             "PGRST_DB_URI": f"postgres://authenticator:{pwd}@pg:5432/postgres",
@@ -169,12 +198,17 @@ def lab(*, partial=False):
         wait(rest + "/")
         uid2, b = account("bob", pwd, True)
         assert uid != uid2
+        if stage_d:
+            from backend.tests.privacy_stage_d_lab import activate, browser_flow
+            activate(db, migrations, http, rest, a, b)
+            check_catalog(db, complete=True)
         assert http.get(rest + "/empresas", headers=a).status_code == 403
-        assert http.post(rest + "/rpc/obtener_contexto_usuario", headers=b, json={}).status_code == 403
+        if not stage_d:
+            assert http.post(rest + "/rpc/obtener_contexto_usuario", headers=b, json={}).status_code == 403
         table = rest + "/user_privacy_acceptances"
         assert http.get(table).status_code in (401, 403)
         assert http.get(rest + "/business_example", headers=a).status_code == 403
-        assert http.post(rest + "/rpc/company_example", headers=b, json={}).status_code == 403
+        assert http.post(rest + "/rpc/company_example", headers=a if stage_d else b, json={}).status_code == 403
         # Adapt only the two URL prefixes normally provided by the Supabase gateway.
         real_auth = create_client(auth, "local-public").auth
         real_auth._url = auth
@@ -189,6 +223,9 @@ def lab(*, partial=False):
         api = stack.enter_context(httpx.Client(trust_env=False, event_hooks={"request": [rewrite]}))
         stack.enter_context(patch.object(privacy, "_transport", return_value=api))
         client = stack.enter_context(TestClient(create_app()))
+        if stage_d:
+            browser_flow(stack, db, client, rest, api, uid, a, b)
+            return
         base = "/api/v1/privacy/"
         payload = {"policy_version": "1.0", "accepted": True}
         status = client.get(base + "status", headers=a)
@@ -288,4 +325,9 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--partial", action="store_true", help="Ensayar actualización desde el esquema parcial.")
-    lab(partial=parser.parse_args().partial)
+    parser.add_argument("--reconcile", action="store_true", help="Verificar conservación y reversión por grupo.")
+    parser.add_argument("--stage-d", action="store_true", help="Verificar la transición a D y Chromium sin tráfico externo.")
+    parser.add_argument("--f4", action="store_true", help="Ensayar F4 en PostgreSQL efímero antes de D.")
+    parser.add_argument("--f5", action="store_true", help="Ensayar publicación asistida con F4 y sin etapa D.")
+    args = parser.parse_args()
+    lab(partial=args.partial, reconcile=args.reconcile, stage_d=args.stage_d, f4=args.f4, f5=args.f5)

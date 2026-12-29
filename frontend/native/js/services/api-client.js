@@ -45,7 +45,7 @@ async function responseError(response) {
     // La respuesta puede no contener JSON; se conserva el error HTTP genérico.
   }
   const reference = response.headers.get('X-AREX-Request-ID')
-  if (reference && response.status >= 500) detail += ` Referencia: ${reference}`
+  if (reference && response.status >= 400) detail += ` Referencia de solicitud: ${reference}`
   return Object.assign(new Error(detail), { status: response.status, reference })
 }
 

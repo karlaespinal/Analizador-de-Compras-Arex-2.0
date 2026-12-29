@@ -2,10 +2,12 @@ import { button, dataTable, element, feedback, field, selectInput, textInput } f
 import { getActiveCompanyId } from '../services/active-company.js'
 import { getDatasetOwner } from '../services/active-dataset.js'
 import { downloadFile, requestApi } from '../services/api-client.js'
-import { renderDataModeler } from './consolidation-modeler.js'
+import { bindAgent, unbindAgent, emit } from '../services/agent.js'
+import { previewPanel, previewToggle, projectView, syncPreview } from './consolidation-preview.js'
+import { arrangeModel, renderDataModeler } from './consolidation-modeler.js'
 import { renderDataQuality, renderDataTransformations } from './consolidation-transformations.js'
 import { createMdmDraft, renderMdmWorkspace } from './consolidation-mdm.js'
-import { renderAnalyticalWorkspace } from './consolidation-analytics.js?v=20261218-temporal-comparisons'
+import { renderAnalyticalWorkspace, renderDashboardAnalyticsResult } from './consolidation-analytics.js?v=20261218-temporal-comparisons'
 import { renderModelRegistry } from './consolidation-model-registry.js'
 
 const MAX_FILES = 10
@@ -45,6 +47,8 @@ function emptyState(scope, accessToken) {
     modelCanvasView: {},
     modelDirty: false,
     modelDiagnostics: null,
+    modelAutoBuildStatus: '',
+    modelAutoBuildError: '',
     modelProfiles: {},
     processingRevision: 0,
     pipelines: [],
@@ -121,7 +125,16 @@ function emptyState(scope, accessToken) {
     selectedSourceId: '',
     loadingSourceId: '',
     preview: null,
+    assistantPreview: null,
     profile: null,
+    initialProfile: null,
+    initialProfileBusy: false,
+    initialProfileError: '',
+    initialProfileGeneration: 0,
+    automaticReport: null,
+    automaticReportBusy: false,
+    automaticReportError: '',
+    automaticReportGeneration: 0,
     tab: 'summary',
     showProjectForm: false,
     busy: '',
@@ -168,9 +181,9 @@ async function saveModelDraft(current) {
 }
 
 function syncConfigurationRevision(current, revision) {
+  current.analyticsRevision = revision
   current.processingRevision = revision
   current.modelRevision = revision
-  current.analyticsRevision = revision
   if (current.project?.storage_mode === 'persistent') {
     current.project = { ...current.project, version: revision }
     current.projects = current.projects.map((project) => project.project_id === current.projectId ? current.project : project)
@@ -209,6 +222,28 @@ async function reloadAnalyticsCatalog(current) {
   current.analyticsIndicatorPreview = null
   current.analyticsIndicators = null
   syncConfigurationRevision(current, response.revision)
+}
+
+async function ensureAutomaticModel(current) {
+  if (!current.projectId || !current.sources.length || current.model?.auto_generated === false) return
+  if (current.model?.tables?.length && !current.model?.auto_generated) return
+  const projectId = current.projectId
+  try {
+    const response = await api(current, projectPath(current, '/model/auto-build'), { method: 'POST' })
+    if (state !== current || current.projectId !== projectId) return
+    current.model = response.model ?? current.model
+    current.modelDraft = JSON.parse(JSON.stringify(current.model))
+    current.modelDiagnostics = response.diagnostics ?? current.modelDiagnostics
+    current.modelAutoBuildStatus = response.status ?? ''
+    current.modelAutoBuildError = ''
+    syncConfigurationRevision(current, response.revision ?? current.modelRevision)
+    if (response.status === 'built') await reloadAnalyticsCatalog(current)
+  } catch (error) {
+    if (state === current && current.projectId === projectId) {
+      current.modelAutoBuildError = error instanceof Error
+        ? error.message : 'No se pudo preparar automáticamente el mapa del modelo.'
+    }
+  }
 }
 
 async function reloadAnalyticsIndicators(current) {
@@ -491,6 +526,66 @@ async function saveAnalyticsCatalog(current, catalog) {
   current.notice = `Catálogo semántico guardado en la revisión ${saved.revision}.`
 }
 
+async function approveSemanticMeasures(current, detail) {
+  if (detail?.project_id !== current.projectId || !Array.isArray(detail.measures) || !detail.measures.length) return
+  const saved = await api(current, projectPath(current, '/analytics/measures/approve'), {
+    method: 'POST',
+    body: {
+      expected_revision: detail.expected_revision,
+      approve_business_definition: true,
+      measures: detail.measures,
+    },
+  })
+  current.analyticsCatalog = saved.catalog
+  current.analyticsResult = null
+  current.analyticsDiagnostics = null
+  current.analyticsIndicators = null
+  current.analyticsIndicatorPreview = null
+  current.analyticsDrillthrough = null
+  syncConfigurationRevision(current, saved.revision)
+  const durability = current.project?.storage_mode === 'persistent'
+    ? 'El proyecto es persistente.'
+    : 'Este proyecto es temporal y sus medidas expirarán junto con el proyecto.'
+  current.notice = `Definición(es) aprobada(s) y guardada(s) en la revisión ${saved.revision}. ${durability} Las medidas permanecen no conciliadas y no certificadas.`
+}
+
+async function versionSemanticMeasure(current, measure) {
+  const saved = await api(current, projectPath(current, '/analytics/measures/approve'), {
+    method: 'POST',
+    body: {
+      expected_revision: current.analyticsRevision,
+      approve_business_definition: true,
+      measures: [measure],
+    },
+  })
+  current.analyticsCatalog = saved.catalog
+  current.analyticsResult = null
+  current.analyticsDiagnostics = null
+  current.analyticsIndicators = null
+  current.analyticsIndicatorPreview = null
+  current.analyticsDrillthrough = null
+  syncConfigurationRevision(current, saved.revision)
+  current.notice = `Nueva versión ${measure.expected_measure_version + 1} guardada y aprobada; queda no conciliada y no certificada.`
+}
+
+async function archiveSemanticMeasure(current, measure) {
+  const saved = await api(current, projectPath(current, `/analytics/measures/${encodeURIComponent(measure.measure_id)}/archive`), {
+    method: 'POST',
+    body: {
+      expected_revision: current.analyticsRevision,
+      expected_measure_version: measure.governance.version,
+    },
+  })
+  current.analyticsCatalog = saved.catalog
+  current.analyticsResult = null
+  current.analyticsDiagnostics = null
+  current.analyticsIndicators = null
+  current.analyticsIndicatorPreview = null
+  current.analyticsDrillthrough = null
+  syncConfigurationRevision(current, saved.revision)
+  current.notice = `Medida archivada en la revisión ${saved.revision}; el historial se conserva.`
+}
+
 async function executeAnalyticsQuery(current, timeContext = null, savedQuery = null) {
   const query = JSON.parse(JSON.stringify(savedQuery ?? current.analyticsQuery))
   if (timeContext) {
@@ -555,6 +650,7 @@ async function monitorPipelineExecution(current, executionId) {
     current.sources = (await api(current, projectPath(current, '/sources'))).sources
     current.project = await api(current, projectPath(current))
     await reloadAnalyticsCatalog(current)
+    await loadInitialProjectProfile(current)
     const processing = await api(current, projectPath(current, '/pipelines'))
     current.pipelines = processing.pipelines
     current.pipelineDraft = JSON.parse(JSON.stringify(current.pipelines.find((item) => item.pipeline_id === execution.pipeline_id) ?? null))
@@ -636,12 +732,22 @@ async function loadProject(current, projectId) {
   current.modelCanvasView = {}
   current.modelDirty = false
   current.modelDiagnostics = null
+  current.modelAutoBuildStatus = ''
+  current.modelAutoBuildError = ''
   current.modelProfiles = {}
   current.selectedModelTableId = ''
   current.selectedModelRelationshipId = ''
   current.selectedSourceId = ''
   current.preview = null
   current.profile = null
+  current.initialProfile = null
+  current.initialProfileBusy = false
+  current.initialProfileError = ''
+  current.initialProfileGeneration += 1
+  current.automaticReport = null
+  current.automaticReportBusy = false
+  current.automaticReportError = ''
+  current.automaticReportGeneration += 1
   current.loadingSourceId = ''
   if (!projectId) {
     render(current.container)
@@ -690,12 +796,14 @@ async function loadProject(current, projectId) {
     current.modelDirty = false
     current.selectedSourceId = current.sources[0]?.source_id ?? ''
     render(current.container)
+    await ensureAutomaticModel(current)
     if (current.pipelineExecution?.execution_id && EXECUTION_ACTIVE_STATES.has(current.pipelineExecution.status)) {
       void monitorPipelineExecution(current, current.pipelineExecution.execution_id).catch((error) => {
         if (state === current) { current.error = error.message; render(current.container) }
       })
     }
     if (current.selectedSourceId) await loadSource(current, current.selectedSourceId)
+    if (current.sources.length) await loadInitialProjectProfile(current)
   } catch (error) {
     if (state === current) {
       current.error = error instanceof Error ? error.message : 'No se pudo abrir el proyecto.'
@@ -723,6 +831,33 @@ async function refreshProjects(current) {
   }
 }
 
+function openAssistantCopy({ project, plan_id }) {
+  const current = state
+  const sameProject = () => state === current && current.container &&
+    JSON.stringify(project) === JSON.stringify(projectView(current).project)
+  if (!sameProject() || current.busy) return
+  if (current.modelDirty) {
+    current.error = 'Conserva o descarta primero tus cambios del Modelador antes de abrir otro proyecto.'
+    render(current.container)
+    return
+  }
+  run(current, 'assistant-copy', async () => {
+    const copy = await api(current, '/api/v1/arex/project-drafts', {
+      method: 'POST', body: { company_id: current.companyId, project, plan_id, approve_copy: true },
+    })
+    if (!sameProject()) return
+    current.projects = [copy, ...current.projects.filter(item => item.project_id !== copy.project_id)]
+    current.tab = 'model'
+    await loadProject(current, copy.project_id)
+    if (current !== state || current.project?.project_id !== copy.project_id) return
+    if (current.modelRevision === 1) {
+      current.modelDraft = arrangeModel(current.modelDraft, 'star', current.sources, current.relationships)
+      current.modelDirty = JSON.stringify(current.modelDraft) !== JSON.stringify(current.model)
+    }
+    current.notice = 'Copia temporal abierta. Puedes editar el modelo y volver al proyecto de origen desde el selector.'
+  })
+}
+
 function projectChooser(current) {
   const panel = element('section', 'data-native-card consolidation-project-panel')
   const title = element('div', 'consolidation-project-copy')
@@ -738,6 +873,7 @@ function projectChooser(current) {
     ...current.projects.map((project) => ({ value: project.project_id, label: project.name })),
   ], current.projectId)
   projectSelect.setAttribute('aria-label', 'Proyecto de consolidación')
+  projectSelect.disabled = current.busy === 'assistant-copy'
   projectSelect.addEventListener('change', () => {
     current.error = ''
     void loadProject(current, projectSelect.value)
@@ -765,7 +901,7 @@ function projectChooser(current) {
       current.notice = 'Proyecto guardado en PostgreSQL con snapshots propios; ya no depende de la sesión temporal de Datos Lineal.'
     }), { disabled: Boolean(current.busy) }))
   }
-  panel.append(addButton)
+  panel.append(addButton, previewToggle(current, () => render(current.container)))
   if (current.project && current.project.expires_in_seconds > 0) {
     panel.append(element('span', 'consolidation-expiry', `Temporal · ${Math.ceil(current.project.expires_in_seconds / 60)} min`))
   }
@@ -855,6 +991,254 @@ function summaryMetric(label, value, note = '') {
   return card
 }
 
+function compactInitialProfile(response) {
+  return (response.sources ?? []).map((source) => ({
+    source_id: source.source_id,
+    logical_name: source.logical_name,
+    row_count: source.row_count,
+    column_count: source.column_count,
+    columns: (source.columns ?? []).map((column) => ({
+      name: column.name,
+      data_type: column.data_type,
+      suggested_type: column.suggested_type,
+      semantic_type: column.semantic_type,
+      null_count: column.null_count,
+      null_percentage: column.null_percentage,
+      unique_values: column.unique_values,
+      cardinality: column.cardinality,
+      primary_key_candidate: column.primary_key_candidate,
+      foreign_key_candidate: column.foreign_key_candidate,
+    })),
+  }))
+}
+
+function initialProfileSourceSignature(sources) {
+  return JSON.stringify(sources.map((source) => ({
+    source_id: source.source_id,
+    version: source.version,
+    rows: source.rows,
+    columns: source.columns,
+  })))
+}
+
+async function loadInitialProjectProfile(current) {
+  if (!current.projectId || !current.sources.length) {
+    current.initialProfile = null
+    current.initialProfileError = ''
+    current.initialProfileBusy = false
+    current.automaticReport = null
+    current.automaticReportError = ''
+    current.automaticReportBusy = false
+    current.automaticReportGeneration += 1
+    return
+  }
+  const projectId = current.projectId
+  const sourceSignature = initialProfileSourceSignature(current.sources)
+  const generation = ++current.initialProfileGeneration
+  current.automaticReport = null
+  current.automaticReportError = ''
+  current.automaticReportBusy = false
+  current.automaticReportGeneration += 1
+  current.initialProfileBusy = true
+  current.initialProfileError = ''
+  render(current.container)
+  try {
+    const response = await api(current, projectPath(current, '/profile'), { method: 'POST' })
+    if (state !== current || current.projectId !== projectId || generation !== current.initialProfileGeneration) return
+    if (sourceSignature !== initialProfileSourceSignature(current.sources)) {
+      current.initialProfile = null
+      current.initialProfileError = 'Las fuentes cambiaron durante el análisis. Actualiza el diagnóstico para usar la revisión vigente.'
+      return
+    }
+    current.initialProfile = compactInitialProfile(response)
+    void loadAutomaticReport(current, sourceSignature)
+  } catch (error) {
+    if (state === current && current.projectId === projectId && generation === current.initialProfileGeneration) {
+      current.initialProfile = null
+      current.initialProfileError = error instanceof Error ? error.message : 'No se pudo perfilar el proyecto.'
+    }
+  } finally {
+    if (state === current && current.projectId === projectId && generation === current.initialProfileGeneration) {
+      current.initialProfileBusy = false
+      render(current.container)
+    }
+  }
+}
+
+async function loadAutomaticReport(current, expectedSourceSignature = initialProfileSourceSignature(current.sources)) {
+  if (!current.projectId || !current.sources.length) return
+  const projectId = current.projectId
+  const revision = current.analyticsRevision
+  const generation = ++current.automaticReportGeneration
+  current.automaticReport = null
+  current.automaticReportError = ''
+  current.automaticReportBusy = true
+  render(current.container)
+  try {
+    const report = await api(current, projectPath(current, '/analytics/auto-report'), { method: 'POST' })
+    if (state !== current || current.projectId !== projectId || generation !== current.automaticReportGeneration) return
+    if (expectedSourceSignature !== initialProfileSourceSignature(current.sources)
+        || (revision !== null && revision !== undefined && report.revision !== revision)
+        || (current.analyticsRevision !== revision)) {
+      current.automaticReportError = 'El proyecto cambió durante el análisis automático; vuelve a actualizar el diagnóstico.'
+      return
+    }
+    current.automaticReport = report
+  } catch (error) {
+    if (state === current && current.projectId === projectId && generation === current.automaticReportGeneration) {
+      current.automaticReportError = error instanceof Error ? error.message : 'No se pudo construir el informe automático.'
+    }
+  } finally {
+    if (state === current && current.projectId === projectId && generation === current.automaticReportGeneration) {
+      current.automaticReportBusy = false
+      render(current.container)
+    }
+  }
+}
+
+function renderInitialProjectProfile(current) {
+  const panel = element('section', 'data-native-card consolidation-initial-profile')
+  const heading = element('div', 'consolidation-section-heading')
+  heading.append(element('h3', '', 'Diagnóstico inicial de fuentes'))
+  heading.append(button(current.initialProfileBusy ? 'Perfilando…' : 'Actualizar diagnóstico',
+    'data-native-button data-native-button--outline', () => void loadInitialProjectProfile(current),
+    { disabled: current.initialProfileBusy || !current.sources.length || Boolean(current.busy) }))
+  panel.append(heading)
+  panel.append(element('p', 'consolidation-note',
+    'Perfilado local de estructura y calidad. No modifica datos, confirma relaciones ni crea indicadores. Los valores de muestra no se muestran aquí.'))
+  if (current.initialProfileBusy) {
+    panel.append(feedback('info', 'Analizando las fuentes del proyecto…'))
+    return panel
+  }
+  if (current.initialProfileError) {
+    panel.append(feedback('warning', `No se completó el diagnóstico inicial: ${current.initialProfileError}`))
+    return panel
+  }
+  if (!current.initialProfile) {
+    panel.append(feedback('info', current.sources.length
+      ? 'El diagnóstico se calculará para todas las fuentes disponibles.'
+      : 'Agrega fuentes para generar un diagnóstico inicial.'))
+    return panel
+  }
+  const count = current.initialProfile.length
+  panel.append(element('p', 'consolidation-initial-profile-count',
+    `${count} fuente${count === 1 ? '' : 's'} perfilada${count === 1 ? '' : 's'} en este proyecto.`))
+  for (const source of current.initialProfile) {
+    const card = element('article', 'consolidation-initial-profile-source')
+    const sourceHeading = element('div', 'consolidation-section-heading')
+    sourceHeading.append(element('strong', '', source.logical_name),
+      element('small', '', `${source.row_count.toLocaleString('es-DO')} registros · ${source.column_count} columnas`))
+    card.append(sourceHeading)
+    const columns = source.columns
+    const nullColumns = columns.filter((column) => column.null_count > 0).length
+    const keyCandidates = columns.filter((column) => column.primary_key_candidate || column.foreign_key_candidate).length
+    const metrics = element('div', 'consolidation-initial-profile-metrics')
+    metrics.append(
+      summaryMetric('Campos con nulos', String(nullColumns), 'Columnas que requieren revisión'),
+      summaryMetric('Candidatos de clave', String(keyCandidates), 'Hipótesis, no relaciones confirmadas'),
+    )
+    card.append(metrics)
+    const visibleColumns = columns.slice(0, 40)
+    const columnRows = visibleColumns.map((column) => ({
+      Columna: column.name,
+      'Tipo detectado': column.data_type,
+      'Significado sugerido': column.semantic_type || column.suggested_type || 'Sin sugerencia',
+      Nulos: `${column.null_count} (${column.null_percentage}%)`,
+      Únicos: column.unique_values,
+      Cardinalidad: column.cardinality,
+      'Clave candidata': column.primary_key_candidate ? 'Posible primaria' : column.foreign_key_candidate ? 'Posible foránea' : '—',
+    }))
+    card.append(dataTable(
+      ['Columna', 'Tipo detectado', 'Significado sugerido', 'Nulos', 'Únicos', 'Cardinalidad', 'Clave candidata'],
+      columnRows,
+      { wrapperClassName: 'native-table-wrap consolidation-initial-profile-table' },
+    ))
+    if (columns.length > visibleColumns.length) {
+      card.append(element('small', 'consolidation-initial-profile-more',
+        `Se muestran ${visibleColumns.length} de ${columns.length} columnas; el perfil completo está disponible en Perfilado de Datos.`))
+    }
+    panel.append(card)
+  }
+  return panel
+}
+
+function renderAutomaticReport(current) {
+  const panel = element('section', 'data-native-card consolidation-automatic-report')
+  const heading = element('div', 'consolidation-section-heading')
+  heading.append(element('h3', '', 'Informe automático · borrador'))
+  heading.append(button(current.automaticReportBusy ? 'Analizando…' : 'Actualizar informe',
+    'data-native-button data-native-button--outline', () => void loadAutomaticReport(current),
+    { disabled: current.automaticReportBusy || !current.sources.length || Boolean(current.busy) }))
+  panel.append(heading)
+  panel.append(element('p', 'consolidation-note',
+    'AREX busca medidas y dimensiones con evidencia local, usa relaciones confirmadas que vuelve a validar y ejecuta el motor analítico. El borrador no cambia el catálogo ni publica o guarda resultados automáticamente.'))
+  if (current.automaticReportBusy) {
+    panel.append(feedback('info', 'Buscando indicadores compatibles y calculando el borrador…'))
+    return panel
+  }
+  if (current.automaticReportError) {
+    panel.append(feedback('warning', current.automaticReportError))
+    return panel
+  }
+  if (!current.automaticReport) {
+    panel.append(feedback('info', current.sources.length
+      ? 'El informe automático se prepara al perfilar las fuentes del proyecto.'
+      : 'Agrega fuentes para buscar KPIs compatibles.'))
+    return panel
+  }
+  const report = current.automaticReport
+  panel.append(element('p', 'consolidation-initial-profile-count',
+    `${report.widgets.length} visualizaciones · revisión ${report.revision} · ${report.rows_profiled.toLocaleString('es-DO')} filas perfiladas.`))
+  panel.append(feedback(report.status === 'ready' ? 'info' : 'warning', report.disclaimer))
+  if (report.patterns?.length) {
+    const patterns = element('section', 'consolidation-automatic-patterns')
+    patterns.append(element('h4', '', 'Patrones cuantitativos observados'))
+    const list = element('ul', '')
+    for (const pattern of report.patterns) {
+      list.append(element('li', '', `${pattern.source_name} · ${pattern.dimension_name}: ${pattern.category} presenta el mayor valor agregado observado de ${pattern.value}${pattern.unit ? ` ${pattern.unit}` : ''} en ${pattern.measure_name}.`))
+    }
+    patterns.append(list)
+    panel.append(patterns)
+  }
+  if (!report.widgets.length) {
+    panel.append(feedback('warning', 'No se encontró un KPI inequívoco para calcular automáticamente. Revisa las sugerencias y los motivos de exclusión antes de definir medidas.'))
+  }
+  for (const widget of report.widgets) {
+    const card = element('article', 'consolidation-automatic-widget')
+    const widgetHeading = element('div', 'consolidation-section-heading')
+    const dimensionSource = widget.dimension_source_name && widget.dimension_source_id !== widget.source_id
+      ? ` · dimensión desde ${widget.dimension_source_name}` : ''
+    widgetHeading.append(element('strong', '', widget.title),
+      element('small', '', `${widget.source_name}${dimensionSource} · borrador no certificado`))
+    card.append(widgetHeading)
+    card.append(renderDashboardAnalyticsResult(widget.result, report.catalog, widget.query))
+    for (const warning of widget.warnings ?? []) card.append(element('small', 'consolidation-automatic-warning', warning))
+    panel.append(card)
+  }
+  if (report.quality_signals?.length) {
+    const signals = element('details', 'consolidation-automatic-details')
+    signals.append(element('summary', '', `Señales de calidad detectadas (${report.quality_signals.length})`))
+    const list = element('ul', '')
+    for (const signal of report.quality_signals) {
+      list.append(element('li', '', `${signal.source_name} · ${signal.column}: ${signal.count.toLocaleString('es-DO')} valores faltantes (${signal.percentage}%).`))
+    }
+    signals.append(list)
+    panel.append(signals)
+  }
+  if (report.excluded?.length) {
+    const excluded = element('details', 'consolidation-automatic-details')
+    excluded.append(element('summary', '', `Indicadores o agrupaciones que requieren revisión (${report.excluded.length})`))
+    const list = element('ul', '')
+    for (const item of report.excluded) {
+      const location = [item.source_name, item.column].filter(Boolean).join(' · ')
+      list.append(element('li', '', `${location ? `${location}: ` : ''}${item.reason}`))
+    }
+    excluded.append(list)
+    panel.append(excluded)
+  }
+  return panel
+}
+
 function renderSummary(current) {
   const section = element('section', 'consolidation-panel')
   section.append(element('h2', '', 'Estado del proyecto'))
@@ -898,6 +1282,8 @@ function renderSummary(current) {
     }, { disabled: !sourceCount }),
   )
   section.append(actions)
+  section.append(renderInitialProjectProfile(current))
+  section.append(renderAutomaticReport(current))
   section.append(feedback('info', current.project.storage_mode === 'persistent'
     ? 'Fuentes guardadas en snapshots PostgreSQL privados; los vínculos a Datos Lineal ya no dependen de la sesión temporal original.'
     : 'Borrador temporal: los archivos y perfiles viven en memoria y se pierden al reiniciar o al vencer la sesión; usa Guardar proyecto para crear snapshots persistentes.'))
@@ -1063,9 +1449,11 @@ function addSelectedSources(current) {
     current.sources = [...current.sources, ...added]
     current.project = await api(current, `/api/v1/consolidation/projects/${encodeURIComponent(current.projectId)}`)
     await reloadAnalyticsCatalog(current)
+    await ensureAutomaticModel(current)
     current.selectedSourceId = added[0]?.source_id ?? current.selectedSourceId
     current.notice = `${added.length} fuente(s) agregada(s). Los datos originales no se modificaron.`
     if (current.selectedSourceId) await loadSource(current, current.selectedSourceId)
+    await loadInitialProjectProfile(current)
   })
 }
 
@@ -1116,8 +1504,10 @@ function importLinealSource(current, source, logicalName, version) {
     current.selectedSourceId = result.source_id
     current.project = await api(current, `/api/v1/consolidation/projects/${encodeURIComponent(current.projectId)}`)
     await reloadAnalyticsCatalog(current)
+    await ensureAutomaticModel(current)
     current.notice = `Se vinculó ${source.filename} como versión ${version}; su DataFrame no se copió.`
     await loadSource(current, result.source_id)
+    await loadInitialProjectProfile(current)
   })
 }
 
@@ -1220,6 +1610,7 @@ function sourceList(current) {
         current.project = await api(current, `/api/v1/consolidation/projects/${encodeURIComponent(current.projectId)}`)
         await reloadRelationships(current)
         if (current.selectedSourceId) await loadSource(current, current.selectedSourceId)
+        await loadInitialProjectProfile(current)
       }), { disabled: Boolean(current.busy) }),
     )
     row.append(details, actions)
@@ -1245,7 +1636,7 @@ function renderSources(current) {
     section.append(feedback('info', 'Crea o selecciona un proyecto para administrar sus fuentes.'))
     return section
   }
-  section.append(uploadCard(current), linealSourcesPanel(current), sourceList(current))
+  section.append(uploadCard(current), linealSourcesPanel(current), sourceList(current), renderInitialProjectProfile(current))
   return section
 }
 
@@ -1321,6 +1712,7 @@ function renderProfile(current) {
 async function reloadRelationships(current) {
   const result = await api(current, projectPath(current, '/relationships'))
   current.relationships = result.relationships ?? []
+  await refreshModelConfiguration(current, { preserveDraft: true })
 }
 
 function detectRelationships(current) {
@@ -1328,6 +1720,7 @@ function detectRelationships(current) {
   run(current, 'detect-relationships', async () => {
     const result = await api(current, projectPath(current, '/relationships/detect'), { method: 'POST' })
     current.relationships = result.relationships ?? []
+    await refreshModelConfiguration(current, { preserveDraft: true })
     current.notice = `Análisis terminado: ${current.relationships.length} relaciones propuestas o registradas.`
   })
 }
@@ -1536,7 +1929,14 @@ function renderModeler(current) {
     section.append(element('h2', '', 'Modelador de Datos'), feedback('info', 'Crea o selecciona un proyecto con fuentes para construir su modelo visual.'))
     return section
   }
-  return renderDataModeler({
+  const workspace = element('section', 'consolidation-modeler-workspace')
+  if (current.modelAutoBuildError) {
+    workspace.append(feedback('warning', `No se pudo crear el mapa automático: ${current.modelAutoBuildError}`))
+  } else if (current.modelDraft?.auto_generated) {
+    workspace.append(feedback('info',
+      'Mapa inicial generado automáticamente. Incluye las fuentes del proyecto y las relaciones confirmadas; las propuestas no se confirman ni se usan para cálculos. Las consultas vuelven a validar las claves antes de unir datos.'))
+  }
+  workspace.append(renderDataModeler({
     sources: current.sources,
     relationships: current.relationships,
     model: current.modelDraft,
@@ -1599,7 +1999,8 @@ function renderModeler(current) {
         })
       }
     },
-  })
+  }))
+  return workspace
 }
 
 function renderTransformations(current) {
@@ -1686,6 +2087,7 @@ function renderTransformations(current) {
       current.pipelineDraft = current.pipelines[0] ? JSON.parse(JSON.stringify(current.pipelines[0])) : null
       current.sources = (await api(current, projectPath(current, '/sources'))).sources
       await reloadAnalyticsCatalog(current)
+      await loadInitialProjectProfile(current)
       current.notice = 'Pipeline eliminado; cualquier resultado materializado se conserva como fuente derivada independiente.'
     }),
   })
@@ -1773,6 +2175,12 @@ function renderAnalytics(current) {
     }),
     onSaveCatalog: (catalog) => run(current, 'save-analytics-catalog', async () => {
       await saveAnalyticsCatalog(current, catalog)
+    }),
+    onVersionMeasure: (measure) => run(current, 'version-arex-measure', async () => {
+      await versionSemanticMeasure(current, measure)
+    }),
+    onArchiveMeasure: (measure) => run(current, 'archive-arex-measure', async () => {
+      await archiveSemanticMeasure(current, measure)
     }),
     indicatorLibrary: current.analyticsIndicators,
     selectedIndicatorId: current.selectedAnalyticsIndicatorId,
@@ -2022,6 +2430,7 @@ function renderMasterData(current) {
           method: 'POST', body: { expected_revision: current.mdmDomain.revision },
         })
         current.sources = (await api(current, projectPath(current, '/sources'))).sources
+        await loadInitialProjectProfile(current)
         await loadMdmDomains(current, current.mdmDomain.domain_id)
         current.notice = `Dataset maestro publicado como fuente derivada ${response.publication.source_id}; SHA-256 ${response.publication.semantic_sha256}.`
       }),
@@ -2214,7 +2623,9 @@ function render(container) {
   if (!container) return
   const current = state
   const content = element('div', 'consolidation-module')
+  syncPreview(current)
   content.append(renderHeading(), projectChooser(current))
+  if (current.assistantPreview.open) content.append(previewPanel(current, () => render(current.container)))
   if (current.showProjectForm) content.append(projectForm(current))
   if (current.error) content.append(feedback('error', current.error))
   if (current.notice) content.append(feedback('success', current.notice))
@@ -2240,13 +2651,36 @@ export function renderConsolidation(container, accessToken) {
   const scope = JSON.stringify([getDatasetOwner(), getActiveCompanyId()])
   if (state.scope !== scope || state.accessToken !== accessToken) {
     cancelPipelineForState(state)
+    state.assistantPreview?.request?.abort()
     state = emptyState(scope, accessToken)
   }
   state.container = container
+  bindAgent('consolidacion-datos', () => projectView(state), {
+    'project-copy': openAssistantCopy,
+    'edit-project-sources': () => {
+      const current = state
+      if (!current.assistantPreview) syncPreview(current)
+      if (!current.assistantPreview || !current.container) return
+      current.assistantPreview.open = true
+      render(current.container)
+      requestAnimationFrame(() => {
+        const selection = current.container?.querySelector('.arex-project-source-selection')
+        selection?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        selection?.focus()
+      })
+    },
+    'approve-semantic-measures': detail => run(state, 'approve-semantic-measures', async () => {
+      await approveSemanticMeasures(state, detail)
+    }),
+  })
   render(container)
   if (!state.initialized) void refreshProjects(state)
 }
 
 export function disposeConsolidation() {
+  state.assistantPreview?.request?.abort()
+  state.assistantPreview = null
+  unbindAgent()
+  emit('project-context')
   state.container = null
 }

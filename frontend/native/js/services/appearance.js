@@ -1,6 +1,8 @@
 import { requestApi } from './api-client.js'
 
-export const DEFAULT_APPEARANCE = Object.freeze({ font_family: 'Inter', base_size_px: 14 })
+export const DEFAULT_APPEARANCE = Object.freeze({
+  font_family: 'Inter', base_size_px: 14, advanced_analysis_visible: false,
+})
 export const APPEARANCE_FONT_SIZES = Object.freeze([12, 13, 14, 15, 16, 18, 20])
 export const APPEARANCE_FONTS = Object.freeze([
   'Inter', 'Roboto', 'Open Sans', 'Lato', 'Nunito Sans', 'Source Sans 3', 'Arial', 'System Default',
@@ -28,7 +30,11 @@ function normalizeAppearance(value = {}) {
   const baseSize = APPEARANCE_FONT_SIZES.includes(Number(value.base_size_px))
     ? Number(value.base_size_px)
     : DEFAULT_APPEARANCE.base_size_px
-  return { font_family: fontFamily, base_size_px: baseSize }
+  return {
+    font_family: fontFamily,
+    base_size_px: baseSize,
+    advanced_analysis_visible: value.advanced_analysis_visible === true,
+  }
 }
 
 function cacheKey(userId) {

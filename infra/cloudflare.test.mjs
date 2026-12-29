@@ -40,7 +40,7 @@ function makeStorage(values = new Map()) {
 }
 
 function makeContainer({ desired = 'image-v1', running = false, current = desired, healthy = () => true,
-  failStart = () => false } = {}) {
+  failStart = () => false, healthError = null } = {}) {
   const state = {
     running,
     current,
@@ -90,6 +90,7 @@ function makeContainer({ desired = 'image-v1', running = false, current = desire
           const url = input instanceof Request ? new URL(input.url) : new URL(input)
           if (url.pathname === '/api/v1/health') {
             state.healthChecks++
+            if (healthError) throw healthError
             return new Response('healthy', { status: healthy(state.current) ? 200 : 503 })
           }
           state.requests++
@@ -137,6 +138,49 @@ test('a stopped container starts the desired image and verifies health', async (
   assert.ok(container.state.healthChecks >= 1)
   assert.equal(container.state.inactivityTimeout, 30 * 60 * 1000)
   assert.deepEqual(container.state.signals, [])
+})
+
+test('health timeout logs the final HTTP status without response body', async () => {
+  const container = makeContainer({ healthy: () => false })
+  const instance = makeInstance(container)
+  const logged = []
+  const originalConsoleError = console.error
+  console.error = (...args) => logged.push(args)
+
+  try {
+    await assert.rejects(instance.fetch(request()), /Startup timeout/)
+  } finally {
+    console.error = originalConsoleError
+  }
+
+  const diagnostic = logged.find(([message]) => message === 'AREX container health check timed out')
+  assert.ok(diagnostic)
+  assert.equal(diagnostic[1].stage, 'container_health')
+  assert.ok(diagnostic[1].attempts >= 1)
+  assert.equal(diagnostic[1].last_status, 503)
+  assert.equal(diagnostic[1].last_error_name, null)
+  assert.ok(!JSON.stringify(diagnostic).includes('healthy'))
+})
+
+test('health timeout logs only the error class when the probe cannot connect', async () => {
+  const healthError = new Error('sensitive internal connection detail')
+  const container = makeContainer({ healthError })
+  const instance = makeInstance(container)
+  const logged = []
+  const originalConsoleError = console.error
+  console.error = (...args) => logged.push(args)
+
+  try {
+    await assert.rejects(instance.fetch(request()), /Startup timeout/)
+  } finally {
+    console.error = originalConsoleError
+  }
+
+  const diagnostic = logged.find(([message]) => message === 'AREX container health check timed out')
+  assert.ok(diagnostic)
+  assert.equal(diagnostic[1].last_status, null)
+  assert.equal(diagnostic[1].last_error_name, 'Error')
+  assert.ok(!JSON.stringify(diagnostic).includes(healthError.message))
 })
 
 test('concurrent cold-start requests start one container and share readiness', async () => {

@@ -269,27 +269,34 @@ def list_saved_dashboards(owner_id: str, company_id: str | None, *, model_id: st
         raise DashboardIntelligenceError(str(exc), exc.status_code) from exc
 
 
+def _insert_saved(db, scope, owner_id, company_id, model, name, version, expected_snapshot_sha256, definition):
+    """Inserta una definición validada. El llamador controla la transacción y el recibo."""
+    dashboard_id = str(uuid4())
+    model_id = model["model_id"]
+    access = db.execute("select arex_agent.access_level()").fetchone()[0]
+    if access not in {"personal", "admin_empresa", "analista"}:
+        raise DashboardIntelligenceError("Tu rol no permite guardar dashboards.", 403)
+    _ensure_model_active(db, model_id, scope, str(model["owner_id"]))
+    row = db.execute(
+        """insert into arex_agent.dashboard_saved_definitions
+           (dashboard_id,scope,owner_id,company_id,model_id,model_owner_id,model_version,snapshot_sha256,name,definition)
+           values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+           returning dashboard_id,owner_id,model_id,model_version,snapshot_sha256,name,definition,revision,created_at,updated_at""",
+        (dashboard_id, scope, owner_id, company_id, model_id, model["owner_id"], version,
+         expected_snapshot_sha256, name.strip(), Jsonb(definition)),
+    ).fetchone()
+    return _saved_payload(row)
+
+
 def create_saved_dashboard(owner_id: str, company_id: str | None, *, name: str, model_id: str,
                            version: int, expected_snapshot_sha256: str,
                            definition: dict[str, Any]) -> dict[str, Any]:
     definition = _validated_definition(model_id, version, owner_id, company_id, expected_snapshot_sha256, definition)
     model = model_registry.get_model(model_id, owner_id, company_id)
-    dashboard_id = str(uuid4())
     try:
         with postgres_storage.transaction(owner_id, company_id, exclusive=True) as (db, scope):
-            access = db.execute("select arex_agent.access_level()").fetchone()[0]
-            if access not in {"personal", "admin_empresa", "analista"}:
-                raise DashboardIntelligenceError("Tu rol no permite guardar dashboards.", 403)
-            _ensure_model_active(db, model_id, scope, str(model["owner_id"]))
-            row = db.execute(
-                """insert into arex_agent.dashboard_saved_definitions
-                   (dashboard_id,scope,owner_id,company_id,model_id,model_owner_id,model_version,snapshot_sha256,name,definition)
-                   values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                   returning dashboard_id,owner_id,model_id,model_version,snapshot_sha256,name,definition,revision,created_at,updated_at""",
-                (dashboard_id, scope, owner_id, company_id, model_id, model["owner_id"], version,
-                 expected_snapshot_sha256, name.strip(), Jsonb(definition)),
-            ).fetchone()
-        return _saved_payload(row)
+            return _insert_saved(db, scope, owner_id, company_id, model, name, version,
+                                 expected_snapshot_sha256, definition)
     except DashboardIntelligenceError:
         raise
     except postgres_storage.StorageError as exc:

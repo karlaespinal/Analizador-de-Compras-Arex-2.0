@@ -38,6 +38,7 @@ export function unbindAgent() {
 export function agentScope() {
   const route = currentRoute()
   const { source, ...view } = mounted?.route === route ? mounted.read() : {}
+  if (route === 'consolidacion-datos') return { dataset: null, view }
   const dataset = source === null && ['en-vivo', 'vendedores', 'proyectado'].includes(route) ? null
     : source ?? (route === 'dashboard' ? getDashboardDataset() : getActiveDataset())
   const saved = activeProjection()

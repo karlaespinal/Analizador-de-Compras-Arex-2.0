@@ -97,6 +97,15 @@ def validate_catalog(catalog: dict[str, Any], sources: list[dict]) -> dict[str, 
     measure_names: set[str] = set()
     raw_measures = catalog.get("measures", [])
     for item in raw_measures:
+        governance = item.get("governance")
+        if governance is not None:
+            from backend.schemas.consolidation_analytics import AnalyticsMeasureGovernance
+            from pydantic import ValidationError
+
+            try:
+                governance = AnalyticsMeasureGovernance.model_validate(governance).model_dump(mode="json")
+            except ValidationError as exc:
+                raise AnalyticsCatalogError("El historial de aprobación/versionado de una medida no es válido.") from exc
         identifier = str(item.get("measure_id", ""))
         source_id = str(item.get("source_id", ""))
         name = str(item.get("name", "")).strip()
@@ -133,6 +142,7 @@ def validate_catalog(catalog: dict[str, Any], sources: list[dict]) -> dict[str, 
             "template_inputs": deepcopy(template_inputs),
             "formula_documentation": str(item.get("formula_documentation", ""))[:500],
             "template_limitations": [str(value)[:300] for value in item.get("template_limitations", [])[:20]],
+            **({"governance": governance} if governance is not None else {}),
         })
         measure_ids.add(identifier)
         measure_names.add(name.casefold())
@@ -170,7 +180,7 @@ def validate_catalog(catalog: dict[str, Any], sources: list[dict]) -> dict[str, 
             template_generated = True
         for dependency_id in parsed["dependencies"]:
             dependency = measure_by_id.get(dependency_id)
-            if dependency is None or dependency["active"] is not True:
+            if dependency is None or (measure["active"] and dependency["active"] is not True):
                 raise AnalyticsCatalogError("Las medidas dependientes deben existir y estar activas.")
             if dependency_id == measure["measure_id"]:
                 raise AnalyticsCatalogError("Una medida no puede depender de sí misma.")

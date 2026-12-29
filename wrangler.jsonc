@@ -8,7 +8,7 @@
   "containers": [{
     "class_name": "ArexContainer",
     "scheduling_policy": "durable_object",
-    "observability": { "logs": { "enabled": false } },
+    "observability": { "enabled": true, "logs": { "enabled": true } },
     "images": { "arex": { "dockerfile": "./Dockerfile" } }
   }],
   "durable_objects": {

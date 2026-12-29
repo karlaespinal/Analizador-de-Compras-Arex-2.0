@@ -1,0 +1,19 @@
+{
+  "policy": "F0-ventas-familia-v1",
+  "scope": "private_preview",
+  "currency": "DOP",
+  "rows": 288,
+  "keys": 6,
+  "repetitions": 282,
+  "orphans": 0,
+  "source_total": "8227200.00",
+  "family_totals": [
+    "648000.00",
+    "2612400.00",
+    "4966800.00"
+  ],
+  "cardinality": "N:1",
+  "filter": "dimension_to_fact",
+  "first_article": "000101",
+  "first_article_total": "720000.00"
+}

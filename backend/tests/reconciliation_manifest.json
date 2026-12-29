@@ -142,5 +142,13 @@
     "group": "privacy",
     "sha256_lf": "0b26c0eff220b4f936f8d8a1e955399d7388e24dfba6a9b5c1a8069bd6fce780",
     "tables": []
+  },
+  {
+    "file": "20261228000100_consolidation_indicator_drafts.sql",
+    "group": "models",
+    "sha256_lf": "a35baeb0fda3ab3ca6aa30b46a35c2d99de8b02bca4c9329e6facd853c07c4ef",
+    "tables": [
+      "arex_agent.consolidation_indicator_drafts"
+    ]
   }
 ]

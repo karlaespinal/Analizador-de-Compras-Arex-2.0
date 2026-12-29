@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class AnalyticsTable(BaseModel):
@@ -42,6 +42,52 @@ class AnalyticsSemiAdditiveConfig(BaseModel):
     carry_forward: bool = False
 
 
+class AnalyticsMeasureVersionSnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    business_definition: str = Field(min_length=5, max_length=1000)
+    expression: str = Field(min_length=1, max_length=2_000)
+    source_id: str = Field(min_length=1, max_length=64)
+    unit: str = Field(default="", max_length=80)
+    currency: str = Field(default="", max_length=8)
+    aggregation_type: Literal["additive", "semi_additive", "non_additive"]
+    semi_additive: AnalyticsSemiAdditiveConfig | None = None
+    approved_by: str = Field(min_length=1, max_length=128)
+    approved_at: str = Field(min_length=20, max_length=40)
+    model_revision: int = Field(ge=0)
+    source_versions: dict[str, str] = Field(default_factory=dict, max_length=40)
+
+
+class AnalyticsMeasureGovernance(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    approval_status: Literal["approved"]
+    lifecycle_status: Literal["active", "archived"] = "active"
+    archived_by: str | None = Field(default=None, min_length=1, max_length=128)
+    archived_at: str | None = Field(default=None, min_length=20, max_length=40)
+    version: int = Field(ge=1)
+    business_definition: str = Field(min_length=5, max_length=1000)
+    approved_by: str = Field(min_length=1, max_length=128)
+    approved_at: str = Field(min_length=20, max_length=40)
+    model_revision: int = Field(ge=0)
+    source_versions: dict[str, str] = Field(default_factory=dict, max_length=40)
+    reconciliation_status: Literal["not_reconciled", "reconciled"] = "not_reconciled"
+    certification_status: Literal["not_certified"] = "not_certified"
+    history: list[AnalyticsMeasureVersionSnapshot] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def archive_metadata_matches_lifecycle(self) -> "AnalyticsMeasureGovernance":
+        archived = self.lifecycle_status == "archived"
+        has_archive_metadata = self.archived_by is not None and self.archived_at is not None
+        has_partial_archive_metadata = self.archived_by is not None or self.archived_at is not None
+        if (archived and not has_archive_metadata) or (not archived and has_partial_archive_metadata):
+            raise ValueError("El estado de archivo requiere la identidad y fecha de archivo correspondientes.")
+        return self
+
+
 class AnalyticsMeasure(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -65,6 +111,49 @@ class AnalyticsMeasure(BaseModel):
     template_inputs: dict[str, str] = Field(default_factory=dict)
     formula_documentation: str = Field(default="", max_length=500)
     template_limitations: list[str] = Field(default_factory=list, max_length=20)
+    governance: AnalyticsMeasureGovernance | None = None
+
+
+class AnalyticsMeasureApprovalItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    temporary_measure_id: str | None = Field(default=None, pattern=r"^arex_ephemeral_[A-Za-z0-9_-]{1,60}$")
+    measure_id: str | None = Field(default=None, min_length=1, max_length=64)
+    expected_measure_version: int | None = Field(default=None, ge=1)
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    business_definition: str = Field(min_length=5, max_length=1000)
+    source_id: str = Field(min_length=1, max_length=64)
+    expression: str = Field(min_length=1, max_length=2_000)
+    unit: str = Field(default="", max_length=80)
+    currency: str = Field(default="", max_length=8)
+    aggregation_type: Literal["additive", "semi_additive", "non_additive"] = "additive"
+    semi_additive: AnalyticsSemiAdditiveConfig | None = None
+
+    @model_validator(mode="after")
+    def correct_identifier(self) -> "AnalyticsMeasureApprovalItem":
+        if (self.temporary_measure_id is None) == (self.measure_id is None):
+            raise ValueError("La aprobación requiere exactamente un alias temporal o un identificador de medida.")
+        if self.measure_id is not None and self.expected_measure_version is None:
+            raise ValueError("La actualización de una medida requiere su versión esperada.")
+        if self.temporary_measure_id is not None and self.expected_measure_version is not None:
+            raise ValueError("Una medida nueva no admite versión esperada.")
+        return self
+
+
+class AnalyticsMeasureApprovalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision: int = Field(ge=0)
+    approve_business_definition: Literal[True]
+    measures: list[AnalyticsMeasureApprovalItem] = Field(min_length=1, max_length=5)
+
+
+class AnalyticsMeasureArchiveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision: int = Field(ge=0)
+    expected_measure_version: int = Field(ge=1)
 
 
 class AnalyticsHierarchy(BaseModel):
@@ -191,7 +280,7 @@ class AnalyticsVisualizationConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     type: Literal["table", "kpi", "bar_horizontal", "column", "line", "area", "grouped_bar", "stacked_bar", "matrix"] = "table"
-    dimension_id: str | None = Field(default=None, max_length=64)
+    dimension_id: str | None = Field(default=None, min_length=1, max_length=64)
     measure_id: str | None = Field(default=None, max_length=64)
     trend_direction: Literal["neutral", "higher_better", "lower_better"] = "neutral"
 
@@ -226,6 +315,74 @@ class AnalyticsIndicatorConfigureRequest(BaseModel):
     currency: str | None = Field(default=None, max_length=8)
     unit: str | None = Field(default=None, max_length=80)
     query: AnalyticsQueryRequest | None = None
+
+
+class AnalyticsIndicatorAvailabilityResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    project_id: str
+    revision: int = Field(ge=0)
+    categories: list[str]
+    evaluation: dict[str, Any]
+    dimensions: list[dict[str, Any]]
+    templates: list[dict[str, Any]]
+
+
+class AnalyticsIndicatorExecuteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision: int = Field(ge=0)
+    candidate_id: str = Field(min_length=1, max_length=64)
+    dimension_id: str | None = Field(default=None, max_length=64)
+    visualization: Literal["kpi", "table", "bar_horizontal", "column", "line", "area"] = "table"
+
+
+class AnalyticsIndicatorExecuteResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    project_id: str
+    revision: int = Field(ge=0)
+    candidate_id: str = Field(min_length=1, max_length=64)
+    template: dict[str, Any]
+    source_id: str = Field(min_length=1, max_length=64)
+    measure: dict[str, Any]
+    dimension: dict[str, Any] | None = None
+    query: AnalyticsQueryRequest
+    plan: dict[str, Any]
+    result: dict[str, Any]
+    relationships_used: list[str]
+    reconciliation: dict[str, Any]
+    status: Literal["calculated_not_certified"]
+    warnings: list[str]
+    catalog: dict[str, Any]
+
+
+class AnalyticsIndicatorDraftItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    candidate_id: str = Field(min_length=1, max_length=64)
+    dimension_id: str | None = Field(default=None, min_length=1, max_length=64)
+    visualization: Literal["kpi", "table", "bar_horizontal", "column", "line", "area"] = "table"
+
+
+class AnalyticsIndicatorDraftCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_project_revision: int = Field(ge=0)
+    name: str = Field(min_length=1, max_length=120)
+    items: list[AnalyticsIndicatorDraftItem] = Field(min_length=1, max_length=12)
+
+    @field_validator("name")
+    @classmethod
+    def clean_draft_name(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("El nombre del borrador es obligatorio.")
+        return value
+
+
+class AnalyticsIndicatorDraftUpdateRequest(AnalyticsIndicatorDraftCreateRequest):
+    expected_draft_revision: int = Field(ge=1)
 
 
 class AnalyticsDrillThroughRequest(BaseModel):

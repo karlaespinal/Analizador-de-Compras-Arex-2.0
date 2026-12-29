@@ -162,19 +162,34 @@ export class ArexContainer extends DurableObject {
   }
 
   async waitForHealth(port) {
-    const deadline = Date.now() + (this.healthTimeoutMs ?? HEALTH_TIMEOUT_MS)
+    const startedAt = Date.now()
+    const deadline = startedAt + (this.healthTimeoutMs ?? HEALTH_TIMEOUT_MS)
+    let attempts = 0
+    let lastStatus = null
+    let lastErrorName = null
     while (Date.now() < deadline) {
+      attempts++
       try {
         const result = await port.fetch('http://container/api/v1/health', {
           signal: AbortSignal.timeout(3000),
         })
+        lastStatus = result.status
+        lastErrorName = null
         await result.arrayBuffer()
         if (result.ok) return port
-      } catch {
+      } catch (error) {
         // Only the readiness probe may be retried, never a business request.
+        lastErrorName = typeof error?.name === 'string' ? error.name.slice(0, 80) : 'Error'
       }
       await new Promise(resolve => setTimeout(resolve, this.healthPollMs ?? HEALTH_POLL_MS))
     }
+    console.error('AREX container health check timed out', {
+      stage: 'container_health',
+      attempts,
+      duration_ms: Date.now() - startedAt,
+      last_status: lastStatus,
+      last_error_name: lastErrorName,
+    })
     throw new Error('Startup timeout')
   }
 

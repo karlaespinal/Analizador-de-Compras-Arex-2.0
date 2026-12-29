@@ -37,6 +37,18 @@ _COMPARE: dict[type[ast.cmpop], Any] = {
 }
 
 
+def operation_capabilities() -> dict[str, list[str]]:
+    """Return the operators that the validator and evaluator actually implement."""
+    binary_names = {
+        ast.Add: "add", ast.Sub: "subtract", ast.Mult: "multiply", ast.Div: "divide", ast.Mod: "modulo",
+    }
+    return {
+        "aggregates": sorted(_AGGREGATES),
+        "scalar_functions": sorted(_SCALAR_FUNCTIONS),
+        "binary_operators": sorted(binary_names[operator] for operator in _BINARY),
+    }
+
+
 @lru_cache(maxsize=256)
 def _parse_expression(expression: str) -> ast.Expression:
     return ast.parse(expression, mode="eval")

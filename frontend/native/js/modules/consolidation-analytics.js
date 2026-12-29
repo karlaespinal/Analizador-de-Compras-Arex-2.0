@@ -103,6 +103,42 @@ function svgNode(name, attributes = {}, text = '') {
   return node
 }
 
+function percentageShare(value, total) {
+  const denominator = Number(total)
+  if (!Number.isFinite(denominator) || denominator === 0) return null
+  const percentage = (value / denominator) * 100
+  return Number.isFinite(percentage) ? `${percentage.toLocaleString('es-DO', { maximumFractionDigits: 1 })}%` : null
+}
+
+function appendExtrudedBar(svg, { x, y, width, height, color, negative = false }) {
+  const depth = Math.min(7, Math.max(1.25, height * .32))
+  const direction = negative ? -1 : 1
+  const offset = depth * direction
+  const sideX = negative ? x : x + width
+  const body = svgNode('rect', {
+    class: 'analytics-chart-bar analytics-chart-bar--body', x, y, width, height,
+    fill: color, rx: Math.min(3, height / 2),
+  })
+  svg.append(body)
+  const side = svgNode('polygon', {
+    class: 'analytics-chart-bar-face analytics-chart-bar-face--side',
+    points: `${sideX},${y} ${sideX + offset},${y - depth} ${sideX + offset},${y + height - depth} ${sideX},${y + height}`,
+    fill: color, opacity: .58, 'aria-hidden': 'true',
+  })
+  const top = svgNode('polygon', {
+    class: 'analytics-chart-bar-face analytics-chart-bar-face--top',
+    points: `${x},${y} ${x + offset},${y - depth} ${x + width + offset},${y - depth} ${x + width},${y}`,
+    fill: color, opacity: .78, 'aria-hidden': 'true',
+  })
+  svg.append(side, top)
+  return {
+    body,
+    depth,
+    labelX: negative ? x - depth - 6 : x + width + depth + 6,
+    labelAnchor: negative ? 'end' : 'start',
+  }
+}
+
 function renderKpi(result, catalog, visualization, query, onDrillThrough, busy) {
   const measure = catalog.measures.find((item) => item.measure_id === visualization.measure_id)
   if (!measure) return feedback('warning', 'Selecciona una medida disponible para la tarjeta KPI.')
@@ -147,10 +183,21 @@ function renderAnalyticalChart(result, catalog, query, onDrillThrough, busy) {
   if (!records.length) return feedback('info', 'No hay grupos visibles para representar en el gráfico.')
   const chart = element('section', 'analytics-chart')
   chart.append(element('h4', '', `${type.replaceAll('_', ' ')} · ${dimension.name}`))
-  const svg = svgNode('svg', { viewBox: '0 0 760 340', role: 'img', 'aria-label': `Gráfico ${type} por ${dimension.name}` })
+  if (['bar_horizontal', 'grouped_bar', 'stacked_bar', 'column'].includes(type)) {
+    chart.append(element('p', 'analytics-chart-share-caption', type === 'stacked_bar'
+      ? 'Porcentaje de participación dentro del total apilado mostrado.'
+      : 'Porcentaje calculado sobre el total completo con los filtros activos.'))
+  }
   const values = records.flatMap((record) => measures.map((measure) => Number(record[measure.name]))).filter(Number.isFinite)
   const maxAbs = Math.max(1, ...values.map((value) => Math.abs(value)))
   const colors = ['var(--accent)', 'var(--success)', 'var(--warning)', 'var(--danger)', 'var(--info)']
+  const isHorizontal = ['bar_horizontal', 'grouped_bar', 'stacked_bar'].includes(type)
+  const rowHeight = isHorizontal ? Math.min(42, 270 / Math.max(1, records.length)) : 42
+  const chartHeight = isHorizontal ? Math.max(128, 60 + records.length * rowHeight) : 340
+  const svg = svgNode('svg', {
+    viewBox: `0 0 760 ${chartHeight}`, role: 'img', 'aria-label': `Gráfico ${type} por ${dimension.name}`,
+  })
+  if (isHorizontal) svg.style.height = `${Math.max(180, Math.min(380, Math.round(chartHeight * 0.8)))}px`
   const labelCounts = new Map()
   records.forEach((record) => {
     const value = String(record[dimension.name] ?? '(Nulo)')
@@ -161,11 +208,21 @@ function renderAnalyticalChart(result, catalog, query, onDrillThrough, busy) {
     const key = record.dimension_keys?.[dimension.dimension_id]
     return `${value}${labelCounts.get(value) > 1 ? ` · ${key ?? '(sin clave)'}` : ''}`.slice(0, 30)
   }
-  if (type === 'bar_horizontal' || type === 'grouped_bar' || type === 'stacked_bar') {
-    const rowHeight = Math.min(42, 270 / Math.max(1, records.length))
+  if (isHorizontal) {
     const top = 36
-    const baseline = 380
-    svg.append(svgNode('line', { x1: baseline, y1: 25, x2: baseline, y2: 315, stroke: 'currentColor', opacity: .35 }))
+    const hasNegativeValues = values.some((value) => value < 0)
+    const baseline = hasNegativeValues ? 470 : 250
+    const negativeWidth = hasNegativeValues ? 180 : 0
+    const positiveWidth = hasNegativeValues ? 180 : 400
+    const plotStart = baseline - negativeWidth
+    const plotEnd = baseline + positiveWidth
+    for (let tick = 0; tick <= 4; tick += 1) {
+      const x = plotStart + (plotEnd - plotStart) * tick / 4
+      svg.append(svgNode('line', {
+        x1: x, y1: top - 8, x2: x, y2: chartHeight - 16,
+        stroke: 'currentColor', opacity: tick === (hasNegativeValues ? 2 : 0) ? .34 : .1,
+      }))
+    }
     records.forEach((record, rowIndex) => {
       const y = top + rowIndex * rowHeight
       svg.append(svgNode('text', { x: 8, y: y + rowHeight * .65, fill: 'currentColor', 'font-size': 11 }, label(record)))
@@ -174,19 +231,55 @@ function renderAnalyticalChart(result, catalog, query, onDrillThrough, busy) {
       measures.slice(0, 5).forEach((measure, seriesIndex) => {
         const value = Number(record[measure.name])
         if (!Number.isFinite(value)) return
-        const width = Math.abs(value) / maxAbs * 310
+        const width = Math.abs(value) / maxAbs * (value < 0 ? negativeWidth : positiveWidth)
         const x = type === 'stacked_bar' ? (value < 0 ? negativeX - width : stackX) : (value < 0 ? baseline - width : baseline)
         const barHeight = Math.max(3, rowHeight / Math.min(5, measures.length) - 2)
-        const rect = svgNode('rect', { x, y: y + seriesIndex * (rowHeight / Math.min(5, measures.length)), width, height: barHeight, fill: colors[seriesIndex % colors.length], rx: 2 })
-        rect.append(svgNode('title', {}, `${measure.name}: ${value}`))
+        const barY = y + seriesIndex * (rowHeight / Math.min(5, measures.length))
+        const geometry = appendExtrudedBar(svg, {
+          x, y: barY, width, height: barHeight, color: colors[seriesIndex % colors.length], negative: value < 0,
+        })
+        const share = percentageShare(value, result.totals?.[measure.name])
+        geometry.body.append(svgNode('title', {}, `${measure.name}: ${value}${share ? ` · ${share} del total filtrado` : ''}`))
+        const rect = geometry.body
         rect.setAttribute('role', 'button')
         rect.setAttribute('tabindex', '0')
-        rect.setAttribute('aria-label', `Investigar ${label(record)} · ${measure.name}`)
+        rect.setAttribute('aria-label', `Investigar ${label(record)} · ${measure.name} · ${share ?? 'porcentaje no disponible'}`)
         rect.addEventListener('click', () => onDrillThrough(measure.measure_id, record.dimension_keys ?? {}))
-        svg.append(rect)
+        if (type !== 'stacked_bar') {
+          const percentage = svgNode('text', {
+            class: 'analytics-chart-percentage', x: geometry.labelX,
+            y: barY + barHeight * .8, 'text-anchor': geometry.labelAnchor,
+            'data-measure-id': measure.measure_id, 'data-share': share ?? 'unavailable',
+          }, share ?? 'N/D')
+          const shareDescription = share
+            ? `${share} del total filtrado de ${measure.name}`
+            : `No se puede calcular la participación de ${measure.name}: falta un total distinto de cero.`
+          percentage.setAttribute('aria-label', shareDescription)
+          percentage.setAttribute('title', shareDescription)
+          svg.append(percentage)
+        }
         if (type === 'stacked_bar' && value >= 0) stackX += width
         if (type === 'stacked_bar' && value < 0) negativeX -= width
       })
+      if (type === 'stacked_bar') {
+        const rowValues = measures.map((measure) => Number(record[measure.name]))
+        const totals = measures.map((measure) => Number(result.totals?.[measure.name]))
+        const canCalculateShare = rowValues.every((value) => Number.isFinite(value) && value >= 0)
+          && totals.every((value) => Number.isFinite(value) && value >= 0)
+        const share = canCalculateShare
+          ? percentageShare(rowValues.reduce((sum, value) => sum + value, 0), totals.reduce((sum, value) => sum + value, 0))
+          : null
+        const percentage = svgNode('text', {
+          class: 'analytics-chart-percentage', x: stackX + 13, y: y + rowHeight * .65,
+          'text-anchor': 'start', 'data-share': share ?? 'unavailable',
+        }, share ?? 'N/D')
+        const shareDescription = share
+          ? `${share} de la suma total apilada de medidas compatibles`
+          : 'No se puede calcular la participación apilada con estos valores y totales.'
+        percentage.setAttribute('aria-label', shareDescription)
+        percentage.setAttribute('title', shareDescription)
+        svg.append(percentage)
+      }
     })
   } else {
     const left = 55
@@ -200,12 +293,32 @@ function renderAnalyticalChart(result, catalog, query, onDrillThrough, busy) {
       return { x: left + (records.length === 1 ? plotWidth / 2 : index * plotWidth / (records.length - 1)), y: bottom - (Number.isFinite(value) ? value / maxAbs * plotHeight : 0), value, label: label(record) }
     })
     if (type === 'column') {
-      const width = Math.max(4, plotWidth / records.length * .55)
+      const columnPlotWidth = plotWidth
+      const width = Math.max(4, columnPlotWidth / records.length * .55)
       points.forEach((point, index) => {
-        const rect = svgNode('rect', { x: point.x - width / 2, y: Math.min(point.y, bottom), width, height: Math.max(1, Math.abs(bottom - point.y)), fill: colors[0], rx: 2, role: 'button', tabindex: 0 })
-        rect.setAttribute('aria-label', `Investigar ${point.label} · ${measures[0].name}`)
+        const x = left + (records.length === 1 ? columnPlotWidth / 2 : index * columnPlotWidth / (records.length - 1)) - width / 2
+        const y = Math.min(point.y, bottom)
+        const height = Math.max(1, Math.abs(bottom - point.y))
+        const geometry = appendExtrudedBar(svg, { x, y, width, height, color: colors[0] })
+        const share = percentageShare(point.value, result.totals?.[measures[0].name])
+        const rect = geometry.body
+        rect.setAttribute('role', 'button')
+        rect.setAttribute('tabindex', '0')
+        rect.setAttribute('aria-label', `Investigar ${point.label} · ${measures[0].name} · ${share ?? 'porcentaje no disponible'}`)
+        rect.append(svgNode('title', {}, `${measures[0].name}: ${point.value}${share ? ` · ${share} del total filtrado` : ''}`))
         rect.addEventListener('click', () => onDrillThrough(measures[0].measure_id, records[index].dimension_keys ?? {}))
-        svg.append(rect)
+        const percentageY = point.value < 0 ? y + height + geometry.depth + 12 : y - geometry.depth - 6
+        const percentage = svgNode('text', {
+          class: 'analytics-chart-percentage', x: x + width / 2 + geometry.depth / 2,
+          y: percentageY, 'text-anchor': 'middle', 'data-measure-id': measures[0].measure_id,
+          'data-share': share ?? 'unavailable',
+        }, share ?? 'N/D')
+        const shareDescription = share
+          ? `${share} del total filtrado de ${measures[0].name}`
+          : `No se puede calcular la participación de ${measures[0].name}: falta un total distinto de cero.`
+        percentage.setAttribute('aria-label', shareDescription)
+        percentage.setAttribute('title', shareDescription)
+        svg.append(percentage)
       })
     } else {
       const pathData = points.map((point, index) => `${index ? 'L' : 'M'} ${point.x} ${point.y}`).join(' ')
@@ -728,11 +841,12 @@ function renderExplorer({ sources, catalog, query, result, busy, onQueryChange, 
   return pane
 }
 
-function renderMeasures({ catalog, sources, busy, onSaveCatalog }) {
+function renderMeasures({ catalog, sources, busy, onSaveCatalog, onVersionMeasure, onArchiveMeasure }) {
   const pane = element('div', 'analytics-management')
   pane.append(element('h3', '', 'Registro de medidas'))
   const form = element('form', 'data-native-card analytics-definition-form')
-  const existing = selectInput('measure_existing', [{ value: '', label: 'Nueva medida' }, ...catalog.measures.map((item) => ({ value: item.measure_id, label: item.name }))], '')
+  const existing = selectInput('measure_existing', [{ value: '', label: 'Nueva medida' }, ...catalog.measures
+    .filter((item) => item.active !== false).map((item) => ({ value: item.measure_id, label: item.name }))], '')
   const name = textInput({ name: 'measure_name', placeholder: 'Ej. Margen bruto', required: true, maxLength: 120 })
   const source = selectInput('measure_source', sources.map((item) => ({ value: item.source_id, label: item.logical_name })), sources[0]?.source_id ?? '')
   const expression = textInput({ name: 'measure_expression', placeholder: 'Ej. SUM(NetSales) - SUM(Cost)', required: true, maxLength: 2000 })
@@ -835,7 +949,8 @@ function renderMeasures({ catalog, sources, busy, onSaveCatalog }) {
     const measure = {
       measure_id: existing.value || uid(), name: name.value.trim(), source_id: source.value, expression: expression.value.trim(),
       aggregation_type: aggregation.value, unit: unit.value.trim(), currency: currency.value.trim().toUpperCase(),
-      category: 'General', description: '', result_type: 'number', format: 'number', decimals: 2, null_policy: nullPolicy.value, active: true,
+      category: 'General', description: catalog.measures.find((item) => item.measure_id === existing.value)?.description ?? '',
+      result_type: 'number', format: 'number', decimals: 2, null_policy: nullPolicy.value, active: true,
     }
     if (aggregation.value === 'semi_additive') {
       const entityIds = [...entityDimensions.querySelectorAll('input:checked')].map((input) => input.value).filter((id) => id !== snapshotDate.value)
@@ -865,6 +980,32 @@ function renderMeasures({ catalog, sources, busy, onSaveCatalog }) {
     } else {
       measure.semi_additive = null
     }
+    const selected = catalog.measures.find((item) => item.measure_id === existing.value)
+    if (selected?.governance) {
+      const businessDefinition = globalThis.prompt?.(
+        `Aprueba la definición empresarial de la nueva versión de «${selected.name}».`,
+        selected.governance.business_definition,
+      )
+      if (businessDefinition === null || businessDefinition === undefined || businessDefinition.trim().length < 5) {
+        globalThis.alert?.('La nueva versión requiere una definición empresarial aprobada de al menos cinco caracteres.')
+        return
+      }
+      if (!globalThis.confirm?.(`¿Aprobar la versión ${selected.governance.version + 1} de «${selected.name}»? Quedará no conciliada y no certificada.`)) return
+      onVersionMeasure?.({
+        measure_id: selected.measure_id,
+        expected_measure_version: selected.governance.version,
+        name: measure.name,
+        description: measure.description,
+        business_definition: businessDefinition.trim(),
+        source_id: measure.source_id,
+        expression: measure.expression,
+        unit: measure.unit,
+        currency: measure.currency,
+        aggregation_type: measure.aggregation_type,
+        semi_additive: measure.semi_additive ?? null,
+      })
+      return
+    }
     const measures = existing.value
       ? catalog.measures.map((item) => item.measure_id === existing.value ? {
         ...item, ...measure, system_template_id: null, system_template_version: null,
@@ -880,8 +1021,23 @@ function renderMeasures({ catalog, sources, busy, onSaveCatalog }) {
       element('strong', '', item.name),
       element('span', 'analytics-indicator-origin', item.system_template_id
         ? `Copia de plantilla del sistema · ${item.system_template_id} · versión ${item.system_template_version}`
-        : 'Medida creada por usuario'),
+        : item.governance ? 'Medida aprobada por AREX' : 'Medida creada por usuario'),
       element('small', '', `${sources.find((sourceItem) => sourceItem.source_id === item.source_id)?.logical_name ?? '—'} · ${item.aggregation_type} · ${item.unit || item.currency || 'sin unidad'} · ${item.active ? 'activa' : 'inactiva'}`),
+      ...(item.governance ? [
+        element('small', '', `AREX · ${item.governance.lifecycle_status} · aprobación ${item.governance.approval_status} · versión ${item.governance.version} · cálculo ${item.governance.reconciliation_status} · certificación ${item.governance.certification_status}`),
+        element('small', '', `Definición aprobada: ${item.governance.business_definition} · Aprobó ${item.governance.approved_by} · ${item.governance.approved_at}`),
+        ...(item.governance.archived_by ? [element('small', '', `Archivó ${item.governance.archived_by} · ${item.governance.archived_at}`)] : []),
+        ...(item.governance.history?.length ? (() => {
+          const history = element('details')
+          history.append(element('summary', '', `Historial de versiones (${item.governance.history.length})`))
+          for (const version of item.governance.history) {
+            history.append(element('div', '', `Versión ${version.version} · ${version.name} · ${version.approved_by} · ${version.approved_at}`),
+              element('small', '', `Definición: ${version.business_definition} · Unidad ${version.unit || 'no definida'} · Moneda ${version.currency || 'no definida'} · Revisión del modelo ${version.model_revision}`),
+              element('pre', 'analytics-plan', version.expression))
+          }
+          return [history]
+        })() : []),
+      ] : []),
       ...(item.formula_documentation ? [element('small', '', `Fórmula de plantilla: ${item.formula_documentation}`)] : []),
       ...(item.template_limitations ?? []).map((limitation) => feedback('info', `Limitación: ${limitation}`)),
       element('pre', 'analytics-plan', item.expression),
@@ -900,20 +1056,28 @@ function renderMeasures({ catalog, sources, busy, onSaveCatalog }) {
           nullPolicy.value = item.null_policy ?? 'ignore'
         }
         form.scrollIntoView?.({ block: 'nearest' })
-      }, { disabled: busy }),
-      button(item.active ? 'Desactivar' : 'Activar', 'data-native-button data-native-button--outline', () => {
-        onSaveCatalog({ ...catalog, measures: catalog.measures.map((measure) => measure.measure_id === item.measure_id ? { ...measure, active: !item.active } : measure) })
-      }, { disabled: busy }),
-      button('Eliminar', 'data-native-button data-native-button--danger', () => {
-        const dependents = catalog.measures.filter((measure) => measure.dependencies?.includes(item.measure_id))
-        if (dependents.length) {
-          globalThis.alert?.(`No se puede eliminar: ${dependents.map((measure) => measure.name).join(', ')} depende de esta medida.`)
-          return
-        }
-        if (globalThis.confirm?.(`¿Eliminar la medida «${item.name}»?`)) {
-          onSaveCatalog({ ...catalog, measures: catalog.measures.filter((measure) => measure.measure_id !== item.measure_id) })
-        }
-      }, { disabled: busy }),
+      }, { disabled: busy || item.governance?.lifecycle_status === 'archived' }),
+      ...(item.governance ? [
+        ...(item.governance.lifecycle_status === 'active' ? [button('Archivar', 'data-native-button data-native-button--outline', () => {
+          if (globalThis.confirm?.(`¿Archivar «${item.name}»? El archivo conservará su historial y se bloqueará si otras medidas activas dependen de ella.`)) {
+            onArchiveMeasure?.(item)
+          }
+        }, { disabled: busy })] : []),
+      ] : [
+        button(item.active ? 'Desactivar' : 'Activar', 'data-native-button data-native-button--outline', () => {
+          onSaveCatalog({ ...catalog, measures: catalog.measures.map((measure) => measure.measure_id === item.measure_id ? { ...measure, active: !item.active } : measure) })
+        }, { disabled: busy }),
+        button('Eliminar', 'data-native-button data-native-button--danger', () => {
+          const dependents = catalog.measures.filter((measure) => measure.dependencies?.includes(item.measure_id))
+          if (dependents.length) {
+            globalThis.alert?.(`No se puede eliminar: ${dependents.map((measure) => measure.name).join(', ')} depende de esta medida.`)
+            return
+          }
+          if (globalThis.confirm?.(`¿Eliminar la medida «${item.name}»?`)) {
+            onSaveCatalog({ ...catalog, measures: catalog.measures.filter((measure) => measure.measure_id !== item.measure_id) })
+          }
+        }, { disabled: busy }),
+      ]),
     )
     pane.append(row)
   }
@@ -1157,6 +1321,7 @@ function renderSaved({ catalog, query, result, busy, onRunSaved, onDeleteSaved }
 export function renderAnalyticalWorkspace({
   sources, catalog, subtab, query, result, busy, diagnostics, onSubtab, onQueryChange,
   onRunQuery, onSaveQuery, onSaveCatalog, onRunSaved, onDeleteSaved, onExport,
+  onVersionMeasure, onArchiveMeasure,
   indicatorLibrary, selectedIndicatorId, indicatorMappings, indicatorPreview,
   indicatorSearch, indicatorCategory, onSelectIndicator, onIndicatorSearch, onIndicatorCategory,
   onIndicatorMappingChange, onPreviewIndicator, onConfigureIndicator,
@@ -1187,7 +1352,7 @@ export function renderAnalyticalWorkspace({
     drillthrough, drillthroughRequest, onDrillThrough, onDrillPage, onCloseDrillthrough,
     onDrillSearch, onDrillColumns, onDrillSort,
   }))
-  else if (subtab === 'measures') section.append(renderMeasures({ catalog, sources, busy, onSaveCatalog }))
+  else if (subtab === 'measures') section.append(renderMeasures({ catalog, sources, busy, onSaveCatalog, onVersionMeasure, onArchiveMeasure }))
   else if (subtab === 'indicators') section.append(renderIndicatorLibrary({
     catalog, library: indicatorLibrary, selectedId: selectedIndicatorId, mappings: indicatorMappings,
     preview: indicatorPreview, searchText: indicatorSearch, category: indicatorCategory, busy,
@@ -1206,4 +1371,52 @@ export function renderAnalyticalWorkspace({
     if (result?.performance) section.append(feedback('info', `Última ejecución: ${result.performance.input_rows.toLocaleString('es-DO')} filas de entrada, ${result.performance.filtered_rows.toLocaleString('es-DO')} después de filtros y ${result.performance.groups.toLocaleString('es-DO')} grupos.`))
   }
   return section
+}
+
+export function renderDashboardAnalyticsResult(result, catalog, query) {
+  const section = element('div', 'dashboard-consolidation-analytics-result')
+  const measures = (query.measure_ids ?? [])
+    .map((id) => catalog.measures.find((item) => item.measure_id === id))
+    .filter(Boolean)
+  if (measures.length) {
+    const totals = element('div', 'dashboard-intelligence-kpi-grid')
+    for (const measure of measures) {
+      const value = result.totals?.[measure.name]
+      if (value === undefined || value === null) continue
+      const card = element('div', 'dashboard-intelligence-kpi-item')
+      card.append(element('span', '', `${measure.name}${measure.currency ? ` · ${measure.currency}` : measure.unit ? ` · ${measure.unit}` : ''}`))
+      card.append(element('strong', '', formatDashboardMeasure(value, measure)))
+      totals.append(card)
+    }
+    if (totals.childElementCount) section.append(totals)
+  }
+  const visualization = query.visualization ?? { type: 'table' }
+  if (visualization.type === 'matrix') {
+    const matrix = renderMatrix(result, catalog, query, () => {})
+    if (matrix) section.append(matrix)
+  } else if (visualization.type !== 'table' && visualization.type !== 'kpi') {
+    const chart = renderAnalyticalChart(result, catalog, query, () => {}, false)
+    if (chart) section.append(chart)
+  }
+  if (!['kpi', 'matrix'].includes(visualization.type) && result.columns?.length) {
+    section.append(dataTable(result.columns, result.records ?? [], {
+      wrapperClassName: 'native-table-wrap analytics-result-table',
+    }))
+  }
+  if (!section.childElementCount) section.append(feedback('info', 'La consulta se ejecutó, pero no devolvió resultados para presentar.'))
+  return section
+}
+
+function formatDashboardMeasure(value, measure) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return String(value)
+  const options = { maximumFractionDigits: measure.decimals ?? 2 }
+  if (measure.format === 'percentage') {
+    return `${new Intl.NumberFormat('es-DO', options).format(number * 100)}%`
+  }
+  if (measure.currency && /^[A-Z]{3}$/.test(measure.currency)) {
+    try { return new Intl.NumberFormat('es-DO', { ...options, style: 'currency', currency: measure.currency }).format(number) }
+    catch { /* Usa el formato numérico si la moneda del catálogo no está admitida por el navegador. */ }
+  }
+  return new Intl.NumberFormat('es-DO', options).format(number)
 }

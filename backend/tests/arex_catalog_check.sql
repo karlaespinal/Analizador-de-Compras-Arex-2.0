@@ -7,7 +7,8 @@ select current_setting('transaction_read_only') as read_only,
         and (not relrowsecurity or has_table_privilege('anon',oid,'SELECT,INSERT,UPDATE,DELETE')
              or has_table_privilege('authenticated',oid,'SELECT,INSERT,UPDATE,DELETE'))) as unsafe_private_tables,
     (select count(*) from pg_policies where schemaname = 'arex_agent'
-        and tablename in ('consolidation_projects','consolidation_sources','consolidation_relationships')
+        and tablename in ('consolidation_projects','consolidation_sources','consolidation_relationships',
+                          'consolidation_indicator_drafts')
         and roles = array['arex_agent_runtime']::name[]
         and position('actor()' in qual) > 0 and position('scope()' in qual) > 0
         and (cmd = 'SELECT' or (cmd = 'ALL' and position('analista' in with_check) > 0

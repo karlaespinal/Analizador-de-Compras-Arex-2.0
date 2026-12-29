@@ -75,6 +75,18 @@ py -m pip install -r backend/requirements.txt
 py -m uvicorn app:app --host 127.0.0.1 --port 8010 --reload
 ```
 
+### Perfil local de desarrollo analítico F6
+
+Selecciona **AREX Desarrollo F6** en las configuraciones de ejecución de PyCharm o inicia desde PowerShell:
+
+```powershell
+.\start_arex_dev.ps1
+```
+
+Ambas opciones definen `AREX_F6_LOCAL=1` únicamente en el proceso local y enlazan Uvicorn a `127.0.0.1:8010`. También permiten que `python-dotenv` cargue la configuración local aunque el proceso padre tenga `PYTHON_DOTENV_DISABLED` activo; restauran ese ajuste fuera del proceso de AREX y no cambian los archivos `.env`. El script no termina servidores existentes: si el puerto está ocupado, detén el proceso anterior desde su terminal y vuelve a iniciarlo. Reiniciar puede perder proyectos y fuentes temporales conservados solo en memoria.
+
+Comprueba el estado efectivo sin credenciales ni datos en `http://127.0.0.1:8010/api/v1/arex/f6-local`. El diagnóstico solo responde a clientes loopback en el puerto local 8010. La planificación generativa continúa requiriendo la API Key personal y el consentimiento explícito para cada solicitud.
+
 Abre `http://127.0.0.1:8010`; FastAPI sirve `frontend/native` y la API queda bajo `/api/v1` (por ejemplo, `/api/v1/health` y `/docs`). Configura `supabaseUrl`, `supabaseAnonKey` y el retorno `http://127.0.0.1:8010/` en `frontend/native/config.js`; permite esa URL en las Redirect URLs de Supabase. El frontend y la API comparten origen y no requieren CORS local. Si se aloja el frontend en otro dominio, define solo sus orígenes HTTPS exactos en `AREX_CORS_ORIGINS`. La importación del SDK Supabase está fijada a CDN y requiere acceso de red.
 ## Estado del frontend JavaScript nativo
 

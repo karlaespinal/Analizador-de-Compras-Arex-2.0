@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from collections import OrderedDict
 from contextlib import contextmanager
 from copy import deepcopy
@@ -14,6 +15,7 @@ from uuid import uuid4
 
 import pandas as pd
 
+from backend.services.consolidation.analytics import semantic as business_semantics
 from backend.services.data_sessions import (
     DataSessionError,
     access_data_session,
@@ -58,6 +60,7 @@ class ConsolidationSource:
     derived_pipeline_id: str | None = None
     snapshot_format: str | None = None
     durable: bool = False
+    numeric_column_candidates: list[str] | None = None
 
 
 @dataclass
@@ -75,6 +78,7 @@ class ConsolidationProject:
     storage_mode: str = "temporary"
     version: int = 0
     model_revision: int = 0
+    working_plan_id: str | None = None
     model: dict = field(default_factory=lambda: {"tables": [], "viewport": {"x": 0, "y": 0, "zoom": 1}})
     pipelines: OrderedDict[str, dict] = field(default_factory=OrderedDict)
     quality_rules: list[dict] = field(default_factory=list)
@@ -155,6 +159,8 @@ def _project_payload(project: ConsolidationProject) -> dict:
 
 
 def _source_payload(source: ConsolidationSource) -> dict:
+    if source.numeric_column_candidates is None and source.dataframe is not None:
+        source.numeric_column_candidates = business_semantics.numeric_columns(source.dataframe)
     return {
         "source_id": source.source_id,
         "logical_name": source.logical_name,
@@ -164,6 +170,7 @@ def _source_payload(source: ConsolidationSource) -> dict:
         "version": source.version,
         "rows": source.rows,
         "columns": list(source.columns),
+        "numeric_columns": list(source.numeric_column_candidates or []),
         "memory_bytes": source.memory_bytes,
         "loaded_at": source.loaded_at,
         "derived_pipeline_id": source.derived_pipeline_id,
@@ -225,6 +232,7 @@ def _load_persistent_project(project_id: str, owner_id: str, company_id: str | N
             derived_pipeline_id=source_data.get("derived_pipeline_id"),
             snapshot_format=source_data.get("artifact_format"),
             durable=True,
+            numeric_column_candidates=business_semantics.numeric_columns(dataframe),
         )
         project.sources[source_id] = source
     for relationship in saved["relationships"]:
@@ -275,6 +283,7 @@ def persist_project(project_id: str, owner_id: str, company_id: str | None) -> d
             raise ConsolidationError(exc.detail, exc.status_code) from exc
         for source in project.sources.values():
             source.dataframe = frames[source.source_id]
+            source.numeric_column_candidates = business_semantics.numeric_columns(source.dataframe)
             source.durable = True
         project.storage_mode = "persistent"
         project.version = revision
@@ -283,16 +292,78 @@ def persist_project(project_id: str, owner_id: str, company_id: str | None) -> d
         return _project_payload(project)
 
 
+def open_working_copy(
+    project_id: str, owner_id: str, company_id: str | None, expected_revision: int,
+    storage_mode: str, plan_id: str, frames: dict[str, pd.DataFrame],
+    relationships: list[dict], rules: list[dict], pipelines: list[dict],
+) -> dict:
+    """Registra de una vez un borrador independiente con los resultados ya validados."""
+    stamp = _now_iso()
+    copied_ids = {sid: str(uuid4()) for sid in frames}
+    sizes = {sid: _memory(frame) for sid, frame in frames.items()}
+    if any(n > MAX_DATAFRAME_MEMORY_BYTES for n in sizes.values()):
+        raise ConsolidationError("Una copia excedería el límite de memoria por fuente.", 413)
+    with _lock:
+        base = _get_project_locked(project_id, owner_id, company_id)
+        revision = base.version if base.storage_mode == "persistent" else base.model_revision
+        if (revision != expected_revision or base.storage_mode != storage_mode
+                or not set(frames).issubset(base.sources)):
+            raise ConsolidationError("Actualiza el proyecto antes de preparar la copia.", 409)
+        for item in _projects.values():
+            if item.owner_id == owner_id and item.company_id == company_id and item.working_plan_id == plan_id:
+                return _project_payload(item)
+        _check_project_capacity(owner_id)
+        draft = ConsolidationProject(
+            project_id=str(uuid4()), owner_id=owner_id, company_id=company_id,
+            name=f"Copia IA · {base.name}"[:120],
+            description=f"Origen {project_id}, revisión {revision}. Plan F2 {plan_id}.",
+            created_at=stamp, updated_at=stamp, expires_at=monotonic() + PROJECT_TTL_SECONDS,
+            model_revision=1, working_plan_id=plan_id,
+        )
+        copies = []
+        for index, (sid, frame) in enumerate(frames.items()):
+            source = base.sources[sid]
+            copies.append(ConsolidationSource(
+                source_id=copied_ids[sid], logical_name=source.logical_name, filename=source.filename,
+                sheet=source.sheet, source_kind="derived", version=None, dataframe=frame,
+                columns=list(source.columns), rows=len(frame), memory_bytes=sizes[sid], loaded_at=stamp,
+            ))
+            role = "dimension" if index else "fact"
+            draft.model["tables"].append(dict(source_id=copied_ids[sid], classification=role, expanded=True,
+                                               x=500 if index else 100, y=100 + max(0, index - 1) * 550))
+            draft.semantic_catalog["tables"].append(dict(source_id=copied_ids[sid], name=source.logical_name,
+                                                           classification=role, grain=""))
+        _check_new_sources(draft, copies)
+        draft.sources.update((source.source_id, source) for source in copies)
+        for rel in relationships:
+            rid = str(uuid4())
+            draft.relationships[rid] = dict(rel, relationship_id=rid, source_id=copied_ids[rel["source_id"]],
+                                             target_id=copied_ids[rel["target_id"]], status="confirmed")
+        for rule in rules:
+            copy = dict(rule, rule_id=str(uuid4()), source_id=copied_ids[rule["source_id"]])
+            if rule.get("target_source_id"):
+                copy["target_source_id"] = copied_ids[rule["target_source_id"]]
+            draft.quality_rules.append(copy)
+        for recipe in pipelines:
+            pid = str(uuid4())
+            draft.pipelines[pid] = dict(recipe, pipeline_id=pid, schema_version=1, revision=1,
+                                        source_ids=[copied_ids[recipe["source_ids"][0]]],
+                                        status="pending", updated_at=stamp, last_execution=None)
+        _projects[draft.project_id] = draft
+        return _project_payload(draft)
+
+
+def _check_project_capacity(owner_id: str) -> None:
+    owned = sum(p.owner_id == owner_id and p.storage_mode == "temporary" for p in _projects.values())
+    if len(_projects) >= MAX_PROJECTS or owned >= MAX_PROJECTS_PER_USER:
+        raise ConsolidationError("Se alcanzó el límite de proyectos temporales. Elimina uno e inténtalo de nuevo.", 503)
+
+
 def create_project(owner_id: str, company_id: str | None, name: str, description: str = "") -> dict:
     now = monotonic()
     with _lock:
         _remove_expired(now)
-        owned = [
-            project for project in _projects.values()
-            if project.owner_id == owner_id and project.storage_mode == "temporary"
-        ]
-        if len(_projects) >= MAX_PROJECTS or len(owned) >= MAX_PROJECTS_PER_USER:
-            raise ConsolidationError("Se alcanzó el límite de proyectos temporales. Elimina uno e inténtalo de nuevo.", 503)
+        _check_project_capacity(owner_id)
         timestamp = _now_iso()
         project = ConsolidationProject(
             project_id=str(uuid4()), owner_id=owner_id, company_id=company_id,
@@ -566,7 +637,7 @@ def add_data_lineal_source(
         sheet=None, source_kind="data-lineal", version=version,
         rows=len(dataframe), columns=[str(column) for column in dataframe.columns],
         memory_bytes=memory_bytes, loaded_at=_now_iso(), dataset_id=session.dataset_id,
-        dataset_version=session.edit_version,
+        dataset_version=session.edit_version, numeric_column_candidates=business_semantics.numeric_columns(dataframe),
     )
     if memory_bytes > MAX_DATAFRAME_MEMORY_BYTES:
         raise ConsolidationError("La fuente supera el límite de tamaño permitido.", 413)
@@ -578,6 +649,7 @@ def add_data_lineal_source(
         project.updated_at = _now_iso()
         if project.storage_mode == "persistent":
             source.dataframe = dataframe
+            source.numeric_column_candidates = business_semantics.numeric_columns(dataframe)
             source.durable = True
         try:
             _persist_mutation(project)
@@ -595,7 +667,7 @@ def _check_new_sources(project: ConsolidationProject, sources: list[Consolidatio
     names.extend(source.logical_name.casefold() for source in sources)
     if len(names) != len(set(names)):
         raise ConsolidationError("Los nombres lógicos deben ser únicos dentro del proyecto.", 422)
-    added_memory = sum(source.memory_bytes for source in sources if source.source_kind == "upload")
+    added_memory = sum(source.memory_bytes for source in sources if source.dataframe is not None)
     project_memory = _project_memory(project) + added_memory
     total_memory = sum(_project_memory(item) for item in _projects.values()) + added_memory
     if project_memory > MAX_PROJECT_MEMORY_BYTES or total_memory > MAX_TOTAL_MEMORY_BYTES:
@@ -953,6 +1025,7 @@ def save_semantic_catalog(
     company_id: str | None,
     catalog: dict,
     expected_revision: int,
+    allow_governance_updates: bool = False,
 ) -> dict:
     from backend.services.consolidation.analytics.catalog import AnalyticsCatalogError, validate_catalog
 
@@ -962,6 +1035,8 @@ def save_semantic_catalog(
         current_revision = project.version if project.storage_mode == "persistent" else project.model_revision
         if expected_revision != current_revision:
             raise ConsolidationError("El proyecto cambió en otra sesión. Recárgalo antes de guardar el catálogo.", 409)
+        if not allow_governance_updates:
+            _assert_governed_measures_unchanged(project, sources, catalog)
         try:
             validated = validate_catalog(catalog, sources)
         except AnalyticsCatalogError as exc:
@@ -975,6 +1050,244 @@ def save_semantic_catalog(
             project.semantic_catalog, project.updated_at = previous, previous_updated_at
             raise
         return {"revision": revision, "catalog": deepcopy(validated)}
+
+
+def _assert_governed_measures_unchanged(project: ConsolidationProject, sources: list[dict], catalog: dict) -> None:
+    from backend.services.consolidation.analytics.catalog import catalogue_payload
+
+    protected = {
+        item["measure_id"]: item for item in catalogue_payload(project.semantic_catalog, sources)["measures"]
+        if item.get("governance") is not None
+    }
+    proposed = {str(item.get("measure_id")): item for item in catalog.get("measures", [])
+                if isinstance(item, dict) and item.get("governance") is not None}
+    protected_fields = (
+        "name", "description", "expression", "source_id", "unit", "currency",
+        "aggregation_type", "active", "governance",
+    )
+    if any(
+        identifier not in proposed or any(
+            proposed[identifier].get(field) != existing.get(field) for field in protected_fields
+        )
+        for identifier, existing in protected.items()
+    ) or any(identifier not in protected for identifier in proposed):
+        raise ConsolidationError(
+            "Las medidas AREX aprobadas solo se pueden cambiar mediante sus operaciones versionadas.", 409,
+        )
+
+
+def validate_semantic_catalog_governance(
+    project_id: str,
+    owner_id: str,
+    company_id: str | None,
+    catalog: dict,
+    expected_revision: int,
+) -> None:
+    with _lock:
+        project = _get_project_locked(project_id, owner_id, company_id)
+        current_revision = project.version if project.storage_mode == "persistent" else project.model_revision
+        if expected_revision != current_revision:
+            raise ConsolidationError("El catálogo cambió; recarga antes de guardar.", 409)
+        _assert_governed_measures_unchanged(
+            project, [_source_payload(source) for source in project.sources.values()], catalog,
+        )
+
+
+def _approved_expression(expression: str, identifiers: dict[str, str]) -> str:
+    try:
+        tree = ast.parse(expression, mode="eval")
+    except SyntaxError as exc:
+        raise ConsolidationError("La expresión declarativa de la medida no es válida.", 422) from exc
+
+    class MeasureReferenceMapper(ast.NodeTransformer):
+        def visit_Call(self, node):
+            self.generic_visit(node)
+            if (isinstance(node.func, ast.Name) and node.func.id.upper() == "MEASURE"
+                    and len(node.args) == 1 and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)):
+                node.args[0].value = identifiers.get(node.args[0].value, node.args[0].value)
+            return node
+
+    return ast.unparse(MeasureReferenceMapper().visit(tree))
+
+
+def _measure_version_snapshot(measure: dict, governance: dict) -> dict:
+    return {
+        "version": governance["version"],
+        "name": measure["name"],
+        "description": measure.get("description", ""),
+        "business_definition": governance["business_definition"],
+        "expression": measure["expression"],
+        "source_id": measure["source_id"],
+        "unit": measure.get("unit", ""),
+        "currency": measure.get("currency", ""),
+        "aggregation_type": measure.get("aggregation_type", "additive"),
+        "semi_additive": deepcopy(measure.get("semi_additive")),
+        "approved_by": governance["approved_by"],
+        "approved_at": governance["approved_at"],
+        "model_revision": governance["model_revision"],
+        "source_versions": deepcopy(governance.get("source_versions", {})),
+    }
+
+
+def _measure_source_versions(source: ConsolidationSource) -> dict[str, str]:
+    return {
+        source.source_id: "|".join((source.version or "", str(source.dataset_version or ""), source.loaded_at)),
+    }
+
+
+def approve_semantic_measures(
+    project_id: str,
+    owner_id: str,
+    company_id: str | None,
+    measures: list[dict],
+    expected_revision: int,
+) -> dict:
+    """Persist explicitly approved AREX measure definitions with stable ids and version history."""
+    from backend.services.consolidation.analytics.catalog import catalogue_payload
+
+    with _lock:
+        project = _get_project_locked(project_id, owner_id, company_id)
+        current_revision = project.version if project.storage_mode == "persistent" else project.model_revision
+        if expected_revision != current_revision:
+            raise ConsolidationError("El proyecto cambió en otra sesión. Recárgalo antes de aprobar medidas.", 409)
+        sources = [_source_payload(source) for source in project.sources.values()]
+        catalog = catalogue_payload(project.semantic_catalog, sources)
+        by_id = {item["measure_id"]: item for item in catalog["measures"]}
+        source_by_id = {source.source_id: source for source in project.sources.values()}
+        temporary_ids = [item.get("temporary_measure_id") for item in measures if item.get("temporary_measure_id")]
+        if len(temporary_ids) != len(set(temporary_ids)):
+            raise ConsolidationError("La solicitud repite una medida temporal.", 422)
+        if len({item.get("measure_id") for item in measures if item.get("measure_id")}) != sum(
+            item.get("measure_id") is not None for item in measures
+        ):
+            raise ConsolidationError("La solicitud repite una medida persistente.", 422)
+        stable_ids = {temporary_id: uuid4().hex for temporary_id in temporary_ids}
+        approved_at = _now_iso()
+        updated_items = []
+
+        for item in measures:
+            source = source_by_id.get(item["source_id"])
+            if source is None:
+                raise ConsolidationError("La medida referencia una fuente que no pertenece a este proyecto.", 422)
+            measure_id = stable_ids.get(item.get("temporary_measure_id"), item.get("measure_id"))
+            existing = by_id.get(measure_id)
+            if item.get("measure_id"):
+                if (existing is None or existing.get("governance") is None
+                        or existing["governance"]["lifecycle_status"] != "active"):
+                    raise ConsolidationError("Solo se pueden versionar medidas AREX aprobadas y activas.", 409)
+                governance = existing["governance"]
+                if item["expected_measure_version"] != governance["version"]:
+                    raise ConsolidationError("La medida cambió en otra sesión; recarga antes de versionarla.", 409)
+                history = [*governance.get("history", []), _measure_version_snapshot(existing, governance)][-20:]
+                version = governance["version"] + 1
+            else:
+                history = []
+                version = 1
+
+            expression = _approved_expression(item["expression"], stable_ids)
+            next_measure = {
+                "measure_id": measure_id,
+                "name": item["name"],
+                "description": item["description"],
+                "category": "AREX aprobado",
+                "expression": expression,
+                "source_id": item["source_id"],
+                "result_type": "number",
+                "aggregation_type": item["aggregation_type"],
+                "unit": item["unit"],
+                "currency": item["currency"].upper(),
+                "semi_additive": item.get("semi_additive"),
+                "format": "number",
+                "decimals": 2,
+                "null_policy": "ignore",
+                "active": True,
+                "governance": {
+                    "approval_status": "approved",
+                    "lifecycle_status": "active",
+                    "version": version,
+                    "business_definition": item["business_definition"],
+                    "approved_by": owner_id,
+                    "approved_at": approved_at,
+                    "model_revision": expected_revision,
+                    "source_versions": _measure_source_versions(source),
+                    "reconciliation_status": "not_reconciled",
+                    "certification_status": "not_certified",
+                    "history": history,
+                },
+            }
+            updated_items.append(next_measure)
+            by_id[measure_id] = next_measure
+
+        remaining = [item for item in catalog["measures"] if item["measure_id"] not in by_id or
+                     not any(updated["measure_id"] == item["measure_id"] for updated in updated_items)]
+        catalog["measures"] = [*remaining, *updated_items]
+        return save_semantic_catalog(
+            project_id, owner_id, company_id, catalog, expected_revision, allow_governance_updates=True,
+        )
+
+
+def archive_approved_semantic_measure(
+    project_id: str,
+    owner_id: str,
+    company_id: str | None,
+    measure_id: str,
+    expected_measure_version: int,
+    expected_revision: int,
+) -> dict:
+    from backend.services.consolidation.analytics.catalog import catalogue_payload
+
+    with _lock:
+        project = _get_project_locked(project_id, owner_id, company_id)
+        current_revision = project.version if project.storage_mode == "persistent" else project.model_revision
+        if expected_revision != current_revision:
+            raise ConsolidationError("El proyecto cambió en otra sesión. Recárgalo antes de archivar medidas.", 409)
+        sources = [_source_payload(source) for source in project.sources.values()]
+        catalog = catalogue_payload(project.semantic_catalog, sources)
+        target = next((item for item in catalog["measures"] if item["measure_id"] == measure_id), None)
+        if target is None or target.get("governance") is None:
+            raise ConsolidationError("Solo se pueden archivar medidas AREX aprobadas.", 404)
+        governance = target["governance"]
+        if governance["lifecycle_status"] != "active":
+            raise ConsolidationError("La medida ya está archivada.", 409)
+        if governance["version"] != expected_measure_version:
+            raise ConsolidationError("La medida cambió en otra sesión; recarga antes de archivarla.", 409)
+        query_dependents = []
+        for saved_query in catalog.get("saved_queries", []):
+            query = saved_query.get("query", {})
+            visualization = query.get("visualization") or {}
+            matrix = query.get("matrix") or {}
+            referenced_ids = set(query.get("measure_ids", []))
+            if query.get("share_measure_id"):
+                referenced_ids.add(query["share_measure_id"])
+            if visualization.get("measure_id"):
+                referenced_ids.add(visualization["measure_id"])
+            if matrix.get("measure_id"):
+                referenced_ids.add(matrix["measure_id"])
+            if measure_id in referenced_ids:
+                query_dependents.append(saved_query.get("name", "consulta guardada"))
+        if query_dependents:
+            names = ", ".join(query_dependents[:5])
+            raise ConsolidationError(f"No se puede archivar: las consultas guardadas dependen de la medida ({names}).", 409)
+        target["active"] = False
+        target["governance"] = {
+            **governance,
+            "lifecycle_status": "archived",
+            "archived_by": owner_id,
+            "archived_at": _now_iso(),
+            "version": governance["version"] + 1,
+            "history": [*governance.get("history", []), _measure_version_snapshot(target, governance)][-20:],
+        }
+        try:
+            return save_semantic_catalog(
+                project_id, owner_id, company_id, catalog, expected_revision, allow_governance_updates=True,
+            )
+        except ConsolidationError as exc:
+            if exc.status_code == 422:
+                raise ConsolidationError(
+                    "No se puede archivar la medida mientras existan medidas activas que dependan de ella.", 409,
+                ) from exc
+            raise
 
 
 def _persist_processing_metadata(project: ConsolidationProject, expected_revision: int) -> int:
@@ -1158,7 +1471,8 @@ def save_quality_rules(
             target_id = rule.get("target_source_id")
             if target_id and target_id not in source_ids:
                 raise ConsolidationError("La regla referencial apunta a una fuente no disponible en este proyecto.")
-            if target_id and rule.get("target_column") not in project.sources[target_id].columns:
+            targets = rule.get("target_columns") or [rule.get("target_column")]
+            if target_id and any(col not in project.sources[target_id].columns for col in targets):
                 raise ConsolidationError("La columna de referencia no existe en la fuente destino.", 422)
         previous, previous_updated_at = deepcopy(project.quality_rules), project.updated_at
         project.quality_rules = deepcopy(rules)

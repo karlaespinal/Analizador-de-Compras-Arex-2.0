@@ -72,6 +72,85 @@ def test_model_layout_is_validated_persisted_in_project_and_revisioned() -> None
         app.dependency_overrides.pop(get_current_user, None)
 
 
+def test_automatic_model_builder_populates_an_empty_canvas_from_confirmed_project_sources() -> None:
+    client = _client_for("modeler-auto-build-owner")
+    project_id = None
+    try:
+        project_id = _project(client)
+        uploaded = client.post(
+            f"/api/v1/consolidation/projects/{project_id}/sources",
+            files=[
+                ("files", ("ventas.csv", b"SKU,Importe\nA,10\nA,15\nB,5\n", "text/csv")),
+                ("files", ("productos.csv", b"SKU,Familia\nA,Filtros\nB,Aceites\n", "text/csv")),
+            ],
+            data={"selections": json.dumps([
+                {"file_index": 0, "logical_name": "Ventas", "header_row": 1},
+                {"file_index": 1, "logical_name": "Productos", "header_row": 1},
+            ])},
+        )
+        assert uploaded.status_code == 201, uploaded.text
+        sales, products = uploaded.json()["sources"]
+        relation = client.post(
+            f"/api/v1/consolidation/projects/{project_id}/relationships",
+            json={
+                "source_id": sales["source_id"], "source_columns": ["SKU"],
+                "target_id": products["source_id"], "target_columns": ["SKU"],
+                "cardinality": "N:1", "filter_direction": "single",
+            },
+        )
+        assert relation.status_code == 201, relation.text
+        relation_id = relation.json()["relationship_id"]
+        confirmed = client.post(
+            f"/api/v1/consolidation/projects/{project_id}/relationships/{relation_id}/decision",
+            json={"decision": "confirm"},
+        )
+        assert confirmed.status_code == 200, confirmed.text
+
+        built = client.post(f"/api/v1/consolidation/projects/{project_id}/model/auto-build")
+        assert built.status_code == 200, built.text
+        payload = built.json()
+        assert payload["status"] == "built"
+        assert payload["model"]["auto_generated"] is True
+        assert {table["source_id"] for table in payload["model"]["tables"]} == {
+            sales["source_id"], products["source_id"],
+        }
+        assert relation_id in payload["diagnostics"]["usable_relationship_ids"]
+
+        revision = payload["revision"]
+        repeated = client.post(f"/api/v1/consolidation/projects/{project_id}/model/auto-build")
+        assert repeated.status_code == 200, repeated.text
+        assert repeated.json()["status"] == "unchanged"
+        assert repeated.json()["revision"] == revision
+
+        third_source = client.post(
+            f"/api/v1/consolidation/projects/{project_id}/sources",
+            files=[("files", ("clientes.csv", b"Cliente_ID,Nombre\n1,A\n", "text/csv"))],
+            data={"selections": json.dumps([{"file_index": 0, "logical_name": "Clientes", "header_row": 1}])},
+        )
+        assert third_source.status_code == 201, third_source.text
+        extended = client.post(f"/api/v1/consolidation/projects/{project_id}/model/auto-build")
+        assert extended.status_code == 200, extended.text
+        assert extended.json()["status"] == "built"
+        assert extended.json()["added_source_count"] == 1
+        assert len(extended.json()["model"]["tables"]) == 3
+        revision = extended.json()["revision"]
+
+        manually_cleared = client.put(
+            f"/api/v1/consolidation/projects/{project_id}/model",
+            json={"expected_revision": revision, "tables": [],
+                  "viewport": {"x": 0, "y": 0, "zoom": 1}, "auto_generated": False},
+        )
+        assert manually_cleared.status_code == 200, manually_cleared.text
+        preserved = client.post(f"/api/v1/consolidation/projects/{project_id}/model/auto-build")
+        assert preserved.status_code == 200, preserved.text
+        assert preserved.json()["status"] == "manual_model_preserved"
+        assert preserved.json()["model"]["tables"] == []
+    finally:
+        if project_id:
+            client.delete(f"/api/v1/consolidation/projects/{project_id}")
+        app.dependency_overrides.pop(get_current_user, None)
+
+
 def test_model_diagnostics_reuse_validated_relationships_and_classify_deterministically() -> None:
     client = _client_for("modeler-diagnostics-owner")
     project_id = None

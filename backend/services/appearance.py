@@ -40,7 +40,7 @@ def read_appearance(user: dict[str, str]) -> dict:
     try:
         response = (
             client.table("preferencias_apariencia")
-            .select("font_family,base_size_px")
+            .select("font_family,base_size_px,advanced_analysis_visible")
             .eq("usuario_id", user["id"])
             .limit(1)
             .execute()

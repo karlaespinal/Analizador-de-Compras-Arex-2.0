@@ -3,6 +3,12 @@
 .appearance-description, .appearance-help { margin: -10px 0 0; color: var(--muted-strong); font-size: .86rem; line-height: 1.55; }
 .appearance-font-section, .appearance-size-section { display: grid; gap: 10px; }
 .appearance-font-section h3, .appearance-size-section h3 { margin: 0; color: var(--text-strong); font-size: 1rem; }
+.advanced-analysis-settings { display: grid; gap: 9px; padding-top: 16px; border-top: 1px solid var(--line); }
+.advanced-analysis-settings h3 { margin: 0; color: var(--text-strong); font-size: 1rem; }
+.advanced-analysis-settings > .appearance-help { margin: 0; }
+.advanced-analysis-toggle { display: flex; align-items: flex-start; gap: 10px; width: fit-content; color: var(--text-strong); font-size: .92rem; font-weight: 650; cursor: pointer; }
+.advanced-analysis-toggle input { flex: 0 0 auto; width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--accent); }
+.advanced-analysis-modules { margin: 0; padding-left: 28px; color: var(--muted-strong); font-size: .82rem; line-height: 1.5; }
 .appearance-font-section > .appearance-help { margin-top: -7px; }
 .appearance-font-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
 .appearance-font-option { display: grid; min-width: 0; gap: 7px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--text-strong); text-align: left; cursor: pointer; transition: border-color .15s ease, background .15s ease, box-shadow .15s ease; }

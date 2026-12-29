@@ -405,6 +405,8 @@ def begin_validation(model_id: str, owner_id: str, company_id: str | None,
             _check_actor(model, actor_id, access_level, write=True)
             if str(model["owner_id"]) != actor_id:
                 raise ModelRegistryError("Solo el propietario del proyecto puede validar y publicar sus modelos.", 403)
+            if model["validation"].get("origin") == "arex_sales_aggregate":
+                raise ModelRegistryError("Este modelo agregado requiere una nueva ejecución aprobada.", 409)
             if int(model["revision"]) != expected_revision:
                 raise ModelRegistryError("El borrador cambió en otra sesión; recarga antes de validar.", 409)
             if model["status"] == "archived":
@@ -535,6 +537,46 @@ def _project_manifest(project_id: str, owner_id: str, company_id: str | None,
     return _json_value(body), artifacts
 
 
+def _store_version(db, scope, *, model_id, owner_id, actor_id, project_id, project_revision,
+                   version_id, snapshot, snapshot_hash, validation, artifacts, expected_revision,
+                   accept_warnings):
+    """Escritura del registro dentro de la transacción que ya comprobó el origen."""
+    for digest, artifact, metadata in artifacts:
+        db.execute(
+            """insert into arex_agent.published_model_artifacts
+               (scope,artifact_sha256,created_by,artifact,artifact_metadata)
+               values (%s,%s,%s,%s,%s) on conflict (scope,artifact_sha256) do nothing""",
+            (scope, digest, actor_id, artifact, Jsonb(_json_value(metadata))),
+        )
+    db.execute(
+        """insert into arex_agent.published_model_versions
+           (model_id,version,scope,owner_id,source_project_id,source_revision,snapshot,validation,
+            snapshot_sha256,published_by)
+           values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (model_id, version_id, scope, owner_id, project_id,
+         project_revision, Jsonb(_json_value(snapshot)), Jsonb(_json_value(validation)), snapshot_hash, actor_id),
+    )
+    for source in snapshot["sources"]:
+        db.execute(
+            """insert into arex_agent.published_model_sources
+               (model_id,version,scope,owner_id,source_id,artifact_sha256,source_metadata)
+               values (%s,%s,%s,%s,%s,%s,%s)""",
+            (model_id, version_id, scope, owner_id, source["source_id"],
+             source["artifact_sha256"], Jsonb(_json_value(source))),
+        )
+    row = db.execute(
+        """update arex_agent.published_models set status='published',current_version=%s,
+           revision=revision+1,validation=%s,updated_at=now()
+           where model_id=%s and revision=%s returning revision""",
+        (version_id, Jsonb({**_json_value(validation), "warnings_accepted": bool(accept_warnings)}),
+         model_id, expected_revision),
+    ).fetchone()
+    if not row:
+        raise ModelRegistryError("El modelo cambió durante la publicación; no se publicó la versión.", 409)
+    return {"model_id": model_id, "version": version_id, "revision": int(row[0]),
+            "status": "published", "snapshot_sha256": snapshot_hash, "published_at": _now()}
+
+
 def publish_model(model_id: str, owner_id: str, company_id: str | None, actor_id: str,
                   *, expected_revision: int, accept_warnings: bool) -> dict[str, Any]:
     model = get_model(model_id, owner_id, company_id)
@@ -598,40 +640,12 @@ def publish_model(model_id: str, owner_id: str, company_id: str | None, actor_id
                         or int(mdm_state[1]) != int(reference["publication_revision"])
                         or not mdm_state[2] or mdm_state[3] != reference["source_id"]):
                     raise ModelRegistryError("Una referencia MDM cambió desde la validación; vuelve a validar el modelo.", 409)
-            for digest, artifact, metadata in artifacts:
-                db.execute(
-                    """insert into arex_agent.published_model_artifacts
-                       (scope,artifact_sha256,created_by,artifact,artifact_metadata)
-                       values (%s,%s,%s,%s,%s) on conflict (scope,artifact_sha256) do nothing""",
-                    (scope, digest, actor_id, artifact, Jsonb(_json_value(metadata))),
-                )
-            db.execute(
-                """insert into arex_agent.published_model_versions
-                   (model_id,version,scope,owner_id,source_project_id,source_revision,snapshot,validation,
-                    snapshot_sha256,published_by)
-                   values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                (model_id, version_id, scope, current_model["owner_id"], model["source_project_id"],
-                 project[0], Jsonb(_json_value(snapshot)), Jsonb(_json_value(validation)), snapshot_hash, actor_id),
+            return _store_version(
+                db, scope, model_id=model_id, owner_id=current_model["owner_id"], actor_id=actor_id,
+                project_id=model["source_project_id"], project_revision=project[0], version_id=version_id,
+                snapshot=snapshot, snapshot_hash=snapshot_hash, validation=validation, artifacts=artifacts,
+                expected_revision=expected_revision, accept_warnings=accept_warnings,
             )
-            for source in snapshot["sources"]:
-                db.execute(
-                    """insert into arex_agent.published_model_sources
-                       (model_id,version,scope,owner_id,source_id,artifact_sha256,source_metadata)
-                       values (%s,%s,%s,%s,%s,%s,%s)""",
-                    (model_id, version_id, scope, current_model["owner_id"], source["source_id"],
-                     source["artifact_sha256"], Jsonb(_json_value(source))),
-                )
-            row = db.execute(
-                """update arex_agent.published_models set status='published',current_version=%s,
-                   revision=revision+1,validation=%s,updated_at=now()
-                   where model_id=%s and revision=%s returning revision""",
-                (version_id, Jsonb({**_json_value(validation), "warnings_accepted": bool(accept_warnings)}),
-                 model_id, expected_revision),
-            ).fetchone()
-            if not row:
-                raise ModelRegistryError("El modelo cambió durante la publicación; no se publicó la versión.", 409)
-        return {"model_id": model_id, "version": version_id, "revision": int(row[0]),
-                "status": "published", "snapshot_sha256": snapshot_hash, "published_at": _now()}
     except ModelRegistryError:
         raise
     except postgres_storage.StorageError as exc:

@@ -82,7 +82,10 @@ def _unique_path(start: str, target: str, relationships: list[dict], tables: dic
             continue
         if not relation.get("source_columns") or len(relation.get("source_columns", [])) != len(relation.get("target_columns", [])):
             continue
-        graph[left].append((right, relation))
+        # La búsqueda parte del hecho, en sentido inverso a la propagación del filtro.
+        # Para 1:1 single el Modelador propaga exclusivamente de origen a destino.
+        if relation["cardinality"] != "1:1" or relation.get("filter_direction") == "both":
+            graph[left].append((right, relation))
         graph[right].append((left, relation))
 
     paths: list[list[tuple[str, str, dict]]] = []

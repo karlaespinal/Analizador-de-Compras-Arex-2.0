@@ -31,6 +31,7 @@ from backend.api.routes.reports import router as reports_router
 from backend.api.routes.sellers import router as sellers_router
 from fastapi.responses import JSONResponse
 from backend.services.arex_agent.storage import StorageError, request_id
+from backend.services.arex_agent import request_trace
 from backend.config import get_allowed_origins
 from backend.dataset_access import bind_dataset_scope
 from backend.services.data_sessions import purge_expired_sessions
@@ -94,16 +95,22 @@ def create_app() -> FastAPI:
             return await call_next(request)
         ref = uuid4().hex
         token = request_id.set(ref)
+        trace_token = request_trace.bind(ref)
         try:
+            if request.url.path == "/api/v1/arex/chat/stream":
+                request_trace.mark("request.received", "started", channel="chat")
             response = await call_next(request)
             response.headers["X-AREX-Request-ID"] = ref
             response.headers["Cache-Control"] = "private, no-store"
+            request_trace.mark("http.response", "completed" if response.status_code < 400 else "failed",
+                               http_status=response.status_code)
             if response.status_code >= 400:
                 route = getattr(request.scope.get("route"), "path", "unknown")
                 logging.getLogger(__name__).warning("request=%s method=%s route=%s status=%d",
                                                     ref, request.method, route, response.status_code)
             return response
         finally:
+            request_trace.reset(trace_token)
             request_id.reset(token)
 
     @app.exception_handler(RequestValidationError)

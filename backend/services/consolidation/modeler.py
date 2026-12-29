@@ -8,6 +8,8 @@ from backend.services.consolidation import projects
 from backend.services.consolidation.profiling import profile_dataframe
 from backend.services.consolidation.relationships import validate_key_relationship
 
+MAX_AUTOMATIC_MODEL_SOURCES = 40
+
 
 def _finding(code: str, severity: str, message: str, **details) -> dict:
     return {"code": code, "severity": severity, "message": message, **details}
@@ -310,5 +312,72 @@ def validate_model(project_id: str, owner_id: str, company_id: str | None) -> di
         "counts": counts,
         "findings": findings,
         "table_suggestions": table_suggestions,
+        "usable_relationship_ids": sorted(item["relationship_id"] for item in usable_relationships),
         "filtering_note": "La dirección es declarativa; este modelador no ejecuta propagación de filtros ni joins.",
+    }
+
+
+def build_automatic_model(project_id: str, owner_id: str, company_id: str | None) -> dict:
+    """Construye una disposición reversible de fuentes; solo incorpora relaciones confirmadas al lienzo."""
+    configuration = projects.get_model_configuration(project_id, owner_id, company_id)
+    model = configuration["model"]
+    if model.get("auto_generated") is False:
+        return {
+            "project_id": project_id, "revision": configuration["revision"], "status": "manual_model_preserved",
+            "model": model, "diagnostics": None,
+        }
+
+    sources = projects.list_project_sources(project_id, owner_id, company_id)
+    if not sources:
+        return {
+            "project_id": project_id, "revision": configuration["revision"], "status": "no_sources",
+            "model": model, "diagnostics": None,
+        }
+    if len(sources) > MAX_AUTOMATIC_MODEL_SOURCES:
+        raise projects.ConsolidationError(
+            f"El mapa automático admite como máximo {MAX_AUTOMATIC_MODEL_SOURCES} fuentes; el modelo manual sigue disponible.",
+            413,
+        )
+
+    tables = list(model.get("tables", []))
+    existing_ids = {table["source_id"] for table in tables}
+    missing_sources = [source for source in sources if source["source_id"] not in existing_ids]
+    if tables and not model.get("auto_generated"):
+        return {
+            "project_id": project_id, "revision": configuration["revision"], "status": "manual_model_preserved",
+            "model": model, "diagnostics": None,
+        }
+    if not missing_sources:
+        diagnostics = validate_model(project_id, owner_id, company_id) if tables else None
+        return {
+            "project_id": project_id, "revision": configuration["revision"], "status": "unchanged",
+            "model": model, "diagnostics": diagnostics,
+        }
+
+    start_index = len(tables)
+    for offset, source in enumerate(missing_sources):
+        index = start_index + offset
+        tables.append({
+            "source_id": source["source_id"],
+            "x": 80 + (index % 6) * 340,
+            "y": 80 + (index // 6) * 550,
+            "expanded": False,
+            "classification": "unclassified",
+        })
+    next_model = {
+        "tables": tables,
+        "viewport": model.get("viewport", {"x": 0, "y": 0, "zoom": 1}),
+        "auto_generated": True,
+    }
+    saved = projects.update_model_configuration(
+        project_id, owner_id, company_id, next_model, configuration["revision"],
+    )
+    diagnostics = validate_model(project_id, owner_id, company_id)
+    return {
+        "project_id": project_id,
+        "revision": saved["revision"],
+        "status": "built",
+        "model": saved["model"],
+        "added_source_count": len(missing_sources),
+        "diagnostics": diagnostics,
     }

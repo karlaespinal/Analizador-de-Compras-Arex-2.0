@@ -278,6 +278,7 @@ class DataModelUpdateRequest(BaseModel):
     expected_revision: int = Field(ge=0)
     tables: list[ModelTableLayout] = Field(max_length=40)
     viewport: ModelViewport = Field(default_factory=ModelViewport)
+    auto_generated: bool = False
 
     @model_validator(mode="after")
     def unique_source_ids(self) -> "DataModelUpdateRequest":

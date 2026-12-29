@@ -6,6 +6,7 @@ import { getDashboardDataset } from '../services/active-dataset.js'
 import { requestApi } from '../services/api-client.js'
 import { renderPredictive } from './predictive.js'
 import { createDashboardIntelligence } from './dashboard-intelligence.js'
+import { createDashboardConsolidation } from './dashboard-consolidation.js'
 
 const dashboardTabs = [
   ['resumen', 'Resumen'], ['ventas', 'Ventas'], ['inventario', 'Inventario'],
@@ -65,6 +66,7 @@ function emptyState() {
 
 let state = emptyState()
 let publishedDashboard = null
+let consolidationDashboard = null
 
 function savePreferences(datasetId) {
   if (!datasetId) return
@@ -913,6 +915,7 @@ function render(container) {
   container.append(header)
   const sourceMode = selectInput('dashboard-source-mode', [
     { value: 'traditional', label: 'Dataset de Datos Lineal / Excel' },
+    { value: 'consolidation', label: 'Consolidación de Datos' },
     { value: 'published', label: 'Modelo empresarial publicado' },
     { value: 'predictive', label: 'Forecasting · modelo publicado' },
   ], state.sourceMode ?? 'traditional')
@@ -922,6 +925,8 @@ function render(container) {
     if (state.sourceMode === 'traditional') {
       publishedDashboard?.dispose()
       publishedDashboard = null
+      consolidationDashboard?.dispose()
+      consolidationDashboard = null
       render(container)
       void refreshAnalysis(container, getDashboardDataset())
     } else {
@@ -937,10 +942,25 @@ function render(container) {
   if (state.sourceMode === 'predictive') {
     publishedDashboard?.dispose()
     publishedDashboard = null
+    consolidationDashboard?.dispose()
+    consolidationDashboard = null
     renderPredictive(container, state.accessToken, renderForecastChart)
     return
   }
+  if (state.sourceMode === 'consolidation') {
+    publishedDashboard?.dispose()
+    publishedDashboard = null
+    const workspace = element('div', 'dashboard-intelligence-host')
+    container.append(workspace)
+    if (!consolidationDashboard || consolidationDashboard.isDisposed()) {
+      consolidationDashboard = createDashboardConsolidation(state.accessToken)
+    }
+    consolidationDashboard.render(workspace)
+    return
+  }
   if (state.sourceMode === 'published') {
+    consolidationDashboard?.dispose()
+    consolidationDashboard = null
     const workspace = element('div', 'dashboard-intelligence-host')
     container.append(workspace)
     if (!publishedDashboard || publishedDashboard.isDisposed()) publishedDashboard = createDashboardIntelligence(state.accessToken)
@@ -950,6 +970,10 @@ function render(container) {
   if (publishedDashboard) {
     publishedDashboard.dispose()
     publishedDashboard = null
+  }
+  if (consolidationDashboard) {
+    consolidationDashboard.dispose()
+    consolidationDashboard = null
   }
   if (state.salesMonths || Object.keys(state.agentFilters ?? {}).length) {
     if (state.salesMonths) container.append(button('Series de ventas · últimos ' + state.salesMonths + ' meses ×', 'data-native-button', () => {
@@ -1058,6 +1082,8 @@ export function renderDashboard(container, accessToken) {
   if (state.accessToken && state.accessToken !== accessToken) {
     publishedDashboard?.dispose()
     publishedDashboard = null
+    consolidationDashboard?.dispose()
+    consolidationDashboard = null
     state = emptyState()
   }
   state.accessToken = accessToken
@@ -1104,6 +1130,8 @@ export function disposeDashboard() {
   unbindAgent()
   publishedDashboard?.dispose()
   publishedDashboard = null
+  consolidationDashboard?.dispose()
+  consolidationDashboard = null
   state.generation += 1
   state = emptyState()
 }

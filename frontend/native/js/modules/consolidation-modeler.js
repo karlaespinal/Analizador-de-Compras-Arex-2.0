@@ -324,6 +324,7 @@ export function renderDataModeler({
       redoStack.length = 0
     }
     mutator(draft)
+    draft.auto_generated = false
     onChange(clone(draft))
     status.textContent = 'Cambios sin guardar'
     status.classList.add('modeler-save-state--dirty')
@@ -336,6 +337,7 @@ export function renderDataModeler({
     const previous = undoStack.pop()
     draft.tables = previous.tables
     draft.viewport = previous.viewport
+    draft.auto_generated = false
     onChange(clone(draft))
     draw()
     status.textContent = 'Cambios sin guardar'
@@ -348,6 +350,7 @@ export function renderDataModeler({
     const next = redoStack.pop()
     draft.tables = next.tables
     draft.viewport = next.viewport
+    draft.auto_generated = false
     onChange(clone(draft))
     draw()
     status.textContent = 'Cambios sin guardar'
@@ -850,6 +853,7 @@ export function renderDataModeler({
     if (!item) return
     item.x = Math.max(0, Math.min(canvasWorldWidth - CARD_WIDTH, (event.clientX - rect.left + canvas.scrollLeft) / draft.viewport.zoom - dragging.startX))
     item.y = Math.max(0, Math.min(canvasWorldHeight - CARD_HEIGHT, (event.clientY - rect.top + canvas.scrollTop) / draft.viewport.zoom - dragging.startY))
+    draft.auto_generated = false
     const card = cards.querySelector(`[data-source-id="${CSS.escape(item.source_id)}"]`)
     if (card) {
       card.style.left = `${item.x}px`

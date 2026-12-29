@@ -1,8 +1,9 @@
 """Contratos del chat web de Arex."""
 
-from typing import Literal
+from datetime import date
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class ArexChatMessage(BaseModel):
@@ -37,7 +38,91 @@ class Publication(BaseModel):
     snapshot_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class ProjectPreviewContext(BaseModel):
+    """Referencias de lectura. Identidad, tipos y columnas se resuelven en servidor."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    project_id: str = Field(pattern=r"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")
+    storage_mode: Literal["temporary", "persistent"]
+    revision: int = Field(ge=0)
+    source_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(min_length=1, max_length=40)
+
+    @field_validator("source_ids")
+    @classmethod
+    def unique_sources(cls, ids):
+        if len(set(ids)) != len(ids):
+            raise ValueError("No se permiten fuentes repetidas.")
+        return ids
+
+
+class ProjectDraftApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    company_id: str | None = Field(default=None, min_length=36, max_length=64)
+    project: ProjectPreviewContext
+    plan_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    approve_copy: Literal[True]
+
+
+class SalesOptions(BaseModel):
+    """Solo filtros del informe local. Una fecha explícita acota al mes hasta ese día."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+    as_of: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    family: str | None = Field(None, min_length=1, max_length=100)
+    articles: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(default_factory=list, max_length=50)
+
+    @model_validator(mode="after")
+    def valid_selection(self):
+        if self.as_of and not 1901 <= date.fromisoformat(self.as_of).year <= 2200:
+            raise ValueError("Fecha de corte fuera de rango.")
+        if len(set(self.articles)) != len(self.articles) or any(
+            not value.strip() or value != value.strip() for value in [*self.articles, self.family or "-"]
+        ):
+            raise ValueError("Revisa espacios y códigos duplicados.")
+        return self
+
+
+class DashboardApproval(BaseModel):
+    """Consentimiento para una proyección agregada concreta y un tablero nuevo."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+    decision: str = Field(pattern=r"^[0-9a-f-]{36}$")
+    plan_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    company_id: str | None = Field(min_length=36, max_length=36)
+    audience: Literal["personal", "company"]
+    model_id: str = Field(pattern=r"^[0-9a-f-]{36}$")
+    version: Literal[1]
+    revision: int = Field(ge=1)
+    approve_model: bool
+    approve_dashboard: bool
+
+    @model_validator(mode="after")
+    def explicit_decision(self):
+        if not self.approve_model or not self.approve_dashboard:
+            raise ValueError("Aprueba ambas acciones para continuar.")
+        return self
+
+
+class ProjectRunRequest(BaseModel):
+    """Plan fijo de F4. Sin mensajes libres, datos de filas ni credenciales."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+    project: ProjectPreviewContext
+    request_id: str = Field(pattern=r"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")
+    company_id: str | None = Field(None, min_length=36, max_length=36)
+    channel: Literal["texto", "voz"] = "texto"
+    voice_provider: Literal["gemini", "openai"] | None = None
+    sales_options: SalesOptions | None = None
+
+    @model_validator(mode="after")
+    def validate_run(self):
+        if self.project.storage_mode != "persistent" or self.project.revision < 1:
+            raise ValueError("Guarda el proyecto antes de iniciar una tarea recuperable.")
+        if (self.channel == "voz") != bool(self.voice_provider):
+            raise ValueError("El canal de voz requiere un proveedor personal explícito.")
+        return self
+
+
 class ArexChatRequest(BaseModel):
+    sales_options: SalesOptions | None = None
+    project: ProjectPreviewContext | None = None
     publication: Publication | None = None
     model_config = ConfigDict(extra="forbid")
 
@@ -74,6 +159,21 @@ class ArexChatRequest(BaseModel):
 
     section: str = Field(default="", max_length=80)
 
+    @model_validator(mode="after")
+    def isolated_project(self):
+        if (self.section == "consolidacion-datos" and self.data_enabled
+                and self.publication is None and self.project is None):
+            raise ValueError("Selecciona un proyecto para consultar Consolidación.")
+        if self.sales_options is not None and self.project is None:
+            raise ValueError("Los filtros de ventas requieren un proyecto.")
+        if self.project is not None:
+            allowed = {"project", "sales_options", "message", "section", "company_id", "channel",
+                       "data_enabled", "conversation_id", "final"}
+            if (self.section != "consolidacion-datos" or not self.data_enabled
+                    or self.model_fields_set - allowed):
+                raise ValueError("La vista del proyecto requiere un contexto exclusivo de solo lectura.")
+        return self
+
     @field_validator("message")
     @classmethod
     def message_not_blank(cls, value: str) -> str:
@@ -92,6 +192,21 @@ class ArexPreferences(BaseModel):
     model: str | None = Field(None, min_length=1, max_length=120)
     fallback: Provider | None = None
     voice: Literal["gemini", "openai"] | None = None
+
+
+class ArexAutonomyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    company_id: str = Field(pattern=r"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")
+    enabled: bool
+    explicit_consent: bool = False
+    consent_version: Literal["arex-planning-v1"]
+
+    @model_validator(mode="after")
+    def requires_explicit_consent(self):
+        if self.enabled and not self.explicit_consent:
+            raise ValueError("La activación requiere aceptación explícita del alcance.")
+        return self
 
 
 class ArexKeyRequest(BaseModel):

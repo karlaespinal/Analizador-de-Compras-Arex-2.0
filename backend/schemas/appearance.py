@@ -23,3 +23,4 @@ class AppearancePreferences(BaseModel):
 
     font_family: FontFamily = "Inter"
     base_size_px: FontSize = 14
+    advanced_analysis_visible: bool = False

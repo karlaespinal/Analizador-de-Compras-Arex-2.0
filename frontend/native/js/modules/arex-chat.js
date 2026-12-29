@@ -1,3 +1,4 @@
+import { projectBody, projectPrompts, previewCard } from './consolidation-preview.js'
 import { saveTransformation } from '../services/projected-actions.js'
 import { button, element } from '../core/dom.js'
 import { currentRoute } from '../core/router.js'
@@ -22,7 +23,7 @@ function emptyState(accessToken = '', userId = '') {
     accessToken, userId, company: getActiveCompanyId(), conversation: crypto.randomUUID(), open: false, messages: [], draft: '', sending: false,
     error: '', position: null, request: null, nextId: 1, useDataContext: true,
     recorder: null, recordingStream: null, recordingTimer: null, recording: false, transcribing: false,
-    connectionChecked: false, connectionState: 'Verificando proveedor…',
+    connectionChecked: false, connectionState: 'disconnected',
     voiceMode: false, voiceExpanded: false, voiceMinimized: false, voiceStatus: 'ready', voiceError: '', voicePosition: null,
     voiceLevel: 0, voiceLastUserText: '', voiceLastAssistantText: '', voiceStream: null, voiceRecorder: null,
     voiceHasSpeech: false, voiceLastSpeechAt: 0, voiceSpeechStartedAt: 0,
@@ -180,13 +181,11 @@ function loadProviderStatus(owner) {
   owner.connectionChecked = true
   void requestApi('/api/v1/arex/configuration', { token: owner.accessToken }).then((configuration) => {
     if (state !== owner) return
-    owner.connectionState = configuration.configured
-      ? `${configuration.label || "Gemini"} configurado · ${configuration.model}`
-      : 'Proveedor sin configurar'
+    owner.connectionState = configuration.configured ? 'connected' : 'disconnected'
     if (activeHost) renderArexChat(activeHost, owner.accessToken, owner.userId)
   }).catch(() => {
     if (state !== owner) return
-    owner.connectionState = 'Proveedor no disponible'
+    owner.connectionState = 'disconnected'
     if (activeHost) renderArexChat(activeHost, owner.accessToken, owner.userId)
   })
 }
@@ -199,13 +198,30 @@ function getCompanyScopedDataset() {
 }
 
 window.addEventListener('arex:open-chat', openChat)
+window.addEventListener('arex:project-context', () => {
+  if (!activeHost || state.published || !state.useDataContext) return
+  state.request?.abort()
+  state.request = null
+  state.sending = false
+  stopVoiceConversation(state, false)
+  stopSpeech()
+  discardRecording(state)
+  state.messages = []
+  state.voiceLastUserText = ''
+  state.voiceLastAssistantText = ''
+  state.transcribing = false
+  state.scopeKey = null
+  state.draft = ''
+  state.error = ''
+  if (state.open) renderArexChat(activeHost, state.accessToken, state.userId)
+})
 window.addEventListener('arex:gemini-config-changed', () => {
   if (!state.userId) return
   state.scopeKey = null
   discardPending(state)
   if (state.sending) cancelResponse()
   state.connectionChecked = false
-  state.connectionState = 'Verificando proveedor…'
+  state.connectionState = 'disconnected'
   if (activeHost) renderArexChat(activeHost, state.accessToken, state.userId)
 })
 window.addEventListener('resize', () => {
@@ -367,6 +383,17 @@ function businessOutput(card, data) {
 }
 
 function renderOutput(ui) {
+  if (ui.type === 'project_preview') return previewCard(ui.data, {
+    onApproveMeasures: measures => {
+      const context = ui.data.semantic_query
+      if (state.company !== getActiveCompanyId() || !context?.revision || !ui.data.context?.project_id) return
+      emit('approve-semantic-measures', {
+        project_id: ui.data.context.project_id,
+        expected_revision: context.revision,
+        measures,
+      })
+    },
+  })
   const card = element('section', 'arex-native-proposal')
   card.style.overflowX = 'auto'
   if (ui.type === 'business') return businessOutput(card, ui.data)
@@ -448,7 +475,6 @@ function renderMessage(message) {
     bubble.append(element('small', '', (labels[message.tool.state] ?? 'Herramienta') + ' · ' + message.tool.name))
   }
   if (message.outputs?.some(ui => ui.type === 'business') && message.content) bubble.append(element('small', '', 'Explicación generada'))
-  if (message.provider) bubble.append(element('small', '', message.provider))
   if (message.pending && !message.content) {
     bubble.append(element('span', 'arex-native-thinking', 'Arex está respondiendo…'))
   } else {
@@ -680,16 +706,30 @@ function sendMessage(event, suggested, voice = false) {
     renderArexChat(activeHost, current.accessToken, current.userId)
     return
   }
+  const projectMode = currentRoute() === 'consolidacion-datos' && current.useDataContext && !current.published
+  const projectContextStatus = view.projectContextStatus
+    ?? (view.project?.source_ids?.length ? 'ready' : 'unavailable')
+  if (projectMode && (projectContextStatus !== 'ready' || !view.project?.source_ids?.length)) {
+    current.error = projectContextStatus === 'empty'
+      ? 'No hay fuentes incluidas en el contexto. Pulsa «Cambiar fuentes» y selecciona al menos una antes de enviar.'
+      : projectContextStatus === 'stale'
+        ? 'El proyecto o la selección de fuentes cambió. Actualiza la vista y confirma las fuentes antes de enviar.'
+        : 'Selecciona un proyecto con fuentes disponibles en Consolidación antes de enviar.'
+    if (current.voiceMode) returnToChatBox(current)
+    renderArexChat(activeHost, current.accessToken, current.userId)
+    return
+  }
   const scope = current.publication ? { publication: current.publication,
     ...(currentRoute() === 'proyectado' ? { result_id: view.result_id, result_version: view.result_version } : {}) } : current.useDataContext ? { dataset_id: dataset?.dataset_id, dataset_version: dataset?.version,
     mapping: dataset?.mapping ?? {}, ...view } : {}
-  if (handleOperation(current, content, voice, scope)) return
+  if (!projectMode && handleOperation(current, content, voice, scope)) return
   const scopeKey = JSON.stringify([getActiveCompanyId(), currentRoute(), current.publication, scope.dataset_id, scope.dataset_version, scope.result_id,
-    scope.result_version, scope.lineal_id, scope.lineal_version, scope.integration_id, scope.connection_id, current.useDataContext])
+    scope.result_version, scope.lineal_id, scope.lineal_version, scope.integration_id, scope.connection_id, scope.project,
+    scope.conversation_id, current.useDataContext])
   if (scopeKey !== current.scopeKey) {
     current.scopeKey = scopeKey
     current.historyStart = current.messages.length
-    current.conversation = crypto.randomUUID()
+    current.conversation = projectMode && view.conversation_id ? view.conversation_id : crypto.randomUUID()
   }
   const history = current.messages.slice(current.historyStart).filter((item) => !item.failed && !item.pending && item.content.trim()).slice(-8).map(({ role, content: text }) => ({ role, content: text.slice(0, 4000) }))
   const userMessage = { id: current.nextId++, role: 'user', content }
@@ -706,7 +746,7 @@ function sendMessage(event, suggested, voice = false) {
   void streamEvents('/api/v1/arex/chat/stream', {
     token: current.accessToken,
     signal: controller.signal,
-    body: {
+    body: projectMode ? projectBody(view.project, content, voice, null, view.conversation_id ?? current.conversation) : {
       message: content, channel: voice ? 'voz' : 'texto', final: true,
       history,
       ...scope, conversation_id: current.conversation, data_enabled: current.useDataContext,
@@ -720,15 +760,11 @@ function sendMessage(event, suggested, voice = false) {
         current.messages = current.messages.map(item => item.id === assistantId ? { ...item, tool: data.tool } : item)
         renderArexChat(activeHost, current.accessToken, current.userId)
       }
-      if (data.provider) {
-        current.messages = current.messages.map(item => item.id === assistantId
-          ? { ...item, provider: data.provider + (data.fallback ? ' · respaldo' : '') } : item)
-      }
       if (data.ui) {
         if (['navigate', 'forecast', 'projection'].includes(data.ui.type)) {
           if (current.voiceMode && (data.ui.route === 'dashboard' || data.ui.type === 'forecast')) minimizeVoiceExperience(current)
           if (!requestView(data.ui)) current.error = 'No se pudo abrir la vista con la fuente seleccionada.'
-        } else if (['business', 'chart', 'table', 'pdf', 'export'].includes(data.ui.type)) {
+        } else if (['project_preview', 'business', 'chart', 'table', 'pdf', 'export'].includes(data.ui.type)) {
           current.messages = current.messages.map(item => item.id === assistantId
             ? { ...item, outputs: [...(item.outputs ?? []), data.ui] } : item)
         }
@@ -746,9 +782,11 @@ function sendMessage(event, suggested, voice = false) {
     },
   }).then(() => {
     if (state !== current) return
+    if (!projectMode) current.connectionState = 'connected'
     current.messages = current.messages.map((item) => item.id === assistantId ? { ...item, pending: false } : item)
   }).catch((error) => {
     if (state !== current || controller.signal.aborted) return
+    if (!projectMode) current.connectionState = 'disconnected'
     const detail = error instanceof Error ? error.message : 'No se pudo completar la respuesta de Arex.'
     current.messages = current.messages.map((item) => item.id === assistantId
       ? { ...item, content: [item.content, detail].filter(Boolean).join('\n'), failed: true, pending: false }
@@ -1208,6 +1246,7 @@ async function toggleVoice(host) {
     state.sending = false
   }
   const currentState = state
+  const voiceSession = state.voiceSession
   if (state.recording) {
     state.recorder?.stop()
     return
@@ -1226,7 +1265,7 @@ async function toggleVoice(host) {
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
     acquiredStream = stream
-    if (state !== currentState) { stream.getTracks().forEach((track) => track.stop()); return }
+    if (state !== currentState || voiceSession !== state.voiceSession) { stream.getTracks().forEach((track) => track.stop()); return }
     const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4']
     const mimeType = candidates.find((type) => MediaRecorder.isTypeSupported(type))
     const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream)
@@ -1254,7 +1293,7 @@ async function toggleVoice(host) {
         const result = await requestApi('/api/v1/arex/voice/transcribe', {
           method: 'POST', token: current.accessToken, body: form,
         })
-        if (state !== current) return
+        if (state !== current || current.voiceSession !== voiceSession) return
         const transcript = String(result?.transcript ?? '').trim()
         if (!transcript) throw new Error('AREX no recibió una transcripción. Inténtalo de nuevo.')
         current.transcribing = false
@@ -1266,7 +1305,7 @@ async function toggleVoice(host) {
           input?.setSelectionRange(input.value.length, input.value.length)
         })
       } catch (error) {
-        if (state !== current) return
+        if (state !== current || current.voiceSession !== voiceSession) return
         current.transcribing = false
         current.error = error instanceof Error ? error.message : 'No se pudo transcribir la grabación.'
         renderArexChat(activeHost, current.accessToken, current.userId)
@@ -1314,8 +1353,10 @@ export function renderArexChat(host, accessToken, userId) {
     header.addEventListener('pointerdown', (event) => beginDrag(event, panel, header))
     const brand = element('div', 'arex-native-brand')
     brand.append(element('span', 'arex-native-brand-mark', 'A'), element('div'))
-    const connection = element('small', '', state.connectionState)
-    connection.dataset.status = state.connectionState.includes(' configurado ·') ? 'configured' : 'disconnected'
+    const connection = element('small', 'arex-native-connection')
+    connection.dataset.status = state.connectionState
+    connection.setAttribute('aria-label', state.connectionState === 'connected' ? 'API conectada' : 'API desconectada')
+    connection.title = state.connectionState === 'connected' ? 'API conectada' : 'API desconectada'
     brand.lastChild.append(element('strong', '', 'Arex IA'), connection)
     const controls = element('div', 'arex-native-controls')
     if (state.sending) controls.append(button('×', 'arex-native-control', cancelResponse, { ariaLabel: 'Cancelar respuesta' }))
@@ -1349,11 +1390,15 @@ export function renderArexChat(host, accessToken, userId) {
     generalOption.textContent = 'Conversación general'
     scopeSelect.append(generalOption)
     const { view } = agentScope()
-    const hasContext = activeDataset || view.integration_id || view.connection_id || view.result_id
+    const inProject = currentRoute() === 'consolidacion-datos'
+    const projectMode = inProject && state.useDataContext && !state.published
+    const projectContextStatus = view.projectContextStatus
+      ?? (view.project?.source_ids?.length ? 'ready' : 'unavailable')
+    const hasContext = inProject || activeDataset || view.integration_id || view.connection_id || view.result_id
     if (hasContext) {
       const sourceOption = document.createElement('option')
       sourceOption.value = 'active'
-      sourceOption.textContent = !activeDataset ? 'Contexto del módulo' : `${activeDataset.filename} · ${activeDataset.rows.toLocaleString()} filas`
+      sourceOption.textContent = inProject ? (view.projectName || 'Proyecto de Consolidación') : !activeDataset ? 'Contexto del módulo' : `${activeDataset.filename} · ${activeDataset.rows.toLocaleString()} filas`
       scopeSelect.append(sourceOption)
     }
     scopeSelect.append(new Option('Modelo empresarial publicado', 'published'))
@@ -1373,27 +1418,48 @@ export function renderArexChat(host, accessToken, userId) {
     scopeLabel.append(scopeSelect)
     scope.append(scopeLabel)
     if (state.published) publicationFields(scope, state)
-    scope.append(element('span', '', state.published
-      ? 'Los agregados y metadatos se comparten con el proveedor seleccionado.'
-      : state.recording
-      ? 'Grabando… el audio se transcribe al detener la grabación.'
-      : state.transcribing
-        ? 'Transcribiendo audio…'
-        : activeDataset
-          ? 'Las estadísticas se calculan en el backend sobre todos los registros.'
-          : 'Carga una fuente desde Datos lineal para habilitar análisis de datos.'))
+    if (projectMode) {
+      const sourceNames = (view.projectSources ?? []).map(source => source.logical_name).filter(Boolean)
+      scope.append(
+        element('span', 'arex-native-project-name', `Proyecto activo: ${view.projectName || 'Sin proyecto'} · revisión ${view.projectRevision ?? '—'}`),
+        element('span', 'arex-native-project-sources', sourceNames.length
+          ? `Fuentes incluidas: ${sourceNames.join(' · ')}`
+          : 'Fuentes incluidas: ninguna'),
+        element('small', 'arex-native-project-status', projectContextStatus === 'ready'
+          ? 'Este es el alcance que AREX recibirá en la siguiente consulta.'
+          : projectContextStatus === 'empty'
+            ? 'Selecciona al menos una fuente para habilitar las consultas del proyecto.'
+            : 'El contexto debe actualizarse antes de enviar una consulta.'),
+        button('Cambiar fuentes', 'arex-native-scope-action', () => emit('edit-project-sources'), {
+          disabled: state.sending,
+          ariaLabel: 'Cambiar las fuentes seleccionadas del proyecto',
+        }),
+      )
+    } else {
+      scope.append(element('span', '', state.published
+        ? 'Los agregados y metadatos se comparten con el proveedor seleccionado.'
+        : state.recording
+          ? 'Grabando… el audio se transcribe al detener la grabación.'
+          : state.transcribing
+            ? 'Transcribiendo audio…'
+            : activeDataset
+              ? 'Las estadísticas se calculan en el backend sobre todos los registros.'
+              : 'Carga una fuente desde Datos lineal para habilitar análisis de datos.'))
+    }
     const messages = element('div', 'arex-native-messages')
     messages.setAttribute('aria-live', 'polite')
     if (!state.messages.length) {
       const welcome = element('div', 'arex-native-welcome')
       const hour = new Date().getHours()
       const greeting = hour < 12 ? 'Buenos días' : hour < 19 ? 'Buenas tardes' : 'Buenas noches'
-      const introduction = activeDataset
+      const introduction = projectMode
+        ? 'Puedo consultar el catálogo semántico, conciliar ventas y proponer modelos en modo de solo lectura. Elige las fuentes en Analizar con AREX.'
+        : activeDataset
         ? `Soy Arex, especialista en compras e inventario. Tengo disponible ${activeDataset.filename} con ${activeDataset.rows.toLocaleString()} registros y puedo resumir sus estadísticas completas.`
         : 'Soy Arex, especialista en compras, abastecimiento, inventarios y estadística avanzada. Carga datos para que pueda fundamentar el análisis en tu sesión.'
       welcome.append(element('span', 'arex-native-welcome-mark', 'A'), element('h2', '', `${greeting}, soy Arex`), element('p', '', introduction))
       const examples = element('div', 'arex-native-suggestions')
-      for (const suggestion of suggestions) examples.append(button(suggestion, 'arex-native-suggestion', () => sendMessage(undefined, suggestion), { disabled: state.sending }))
+      for (const suggestion of (projectMode ? projectPrompts : suggestions)) examples.append(button(suggestion, 'arex-native-suggestion', () => sendMessage(undefined, suggestion), { disabled: state.sending }))
       welcome.append(examples)
       messages.append(welcome)
     }
@@ -1414,15 +1480,26 @@ export function renderArexChat(host, accessToken, userId) {
     })
     const composer = document.createElement('form')
     composer.className = 'arex-native-composer'
+    const composeRow = element('div', 'arex-native-compose-row')
     const entry = element('div', 'arex-native-entry')
     const draft = document.createElement('textarea')
     draft.value = state.draft
     draft.maxLength = 4000
-    draft.rows = 2
+    draft.rows = 1
     draft.placeholder = 'Escribe tu mensaje…'
     draft.setAttribute('aria-label', 'Mensaje para Arex')
     draft.disabled = state.sending || state.recording || state.transcribing
-    draft.addEventListener('input', () => { state.draft = draft.value; send.disabled = state.sending || !state.draft.trim() })
+    const resizeDraft = () => {
+      const maxHeight = Number.parseFloat(getComputedStyle(draft).maxHeight) || 120
+      draft.style.height = 'auto'
+      draft.style.height = `${Math.min(draft.scrollHeight, maxHeight)}px`
+      draft.style.overflowY = draft.scrollHeight > maxHeight ? 'auto' : 'hidden'
+    }
+    draft.addEventListener('input', () => {
+      state.draft = draft.value
+      resizeDraft()
+      send.disabled = state.sending || !state.draft.trim()
+    })
     draft.addEventListener('keydown', (event) => {
       if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault()
@@ -1433,18 +1510,28 @@ export function renderArexChat(host, accessToken, userId) {
       disabled: state.transcribing || state.voiceMode,
       ariaLabel: state.voiceMode ? 'El micrófono del modo de voz está activo' : state.recording ? 'Detener grabación y transcribir' : 'Iniciar grabación',
     })
-    voice.title = state.recording ? 'Detener y transcribir' : 'Grabar pregunta (máximo 60 segundos)'
     if (state.recording) voice.classList.add('arex-native-voice--recording')
     entry.append(draft, voice)
     const send = button(state.sending ? '…' : '➤', 'arex-native-send', null, { type: 'submit', disabled: state.sending || !state.draft.trim(), ariaLabel: 'Enviar mensaje' })
-    composer.append(entry, send)
+    composeRow.append(entry, send)
+    composer.append(composeRow)
     composer.addEventListener('submit', (event) => sendMessage(event))
     panel.append(header, scope, messages)
     if (voiceBanner) panel.append(voiceBanner)
     if (state.error) panel.append(element('p', 'arex-native-error', state.error))
-    panel.append(voiceLaunch, composer, element('footer', 'arex-native-footer', 'Con contexto, el proveedor recibe agregados y muestras limitadas. Revisa las propuestas antes de confirmar.'))
+    const footerMessage = projectMode
+      ? 'Las consultas semánticas usan la autorización persistente de Configuraciones → AREX IA; los cálculos se ejecutan en AREX.'
+      : state.published
+        ? 'Esta modalidad comparte agregados y metadatos del modelo publicado con el proveedor seleccionado.'
+        : state.useDataContext && (activeDataset || view.integration_id || view.connection_id || view.result_id)
+          ? 'En este análisis de módulo el proveedor puede recibir contexto, agregados y muestras limitadas; revisa las propuestas.'
+          : 'Sin contexto de datos; revisa las propuestas antes de confirmar.'
+    panel.append(voiceLaunch, composer, element('footer', 'arex-native-footer', footerMessage))
     root.append(panel)
-    requestAnimationFrame(() => { messages.scrollTop = messages.scrollHeight })
+    requestAnimationFrame(() => {
+      messages.scrollTop = messages.scrollHeight
+      resizeDraft()
+    })
   }
 
   if (state.voiceMode && state.voiceExpanded) root.append(renderVoiceExperience())

@@ -184,6 +184,54 @@ def test_model_layout_persistence_updates_metadata_only_with_revision_guard(monk
             projects._projects.pop(project_id, None)
 
 
+def test_approved_measure_governance_persists_with_project_metadata_revision(monkeypatch: pytest.MonkeyPatch) -> None:
+    owner_id = "00000000-0000-4000-8000-000000000126"
+    project_payload = projects.create_project(owner_id, None, "Approved measure persistence")
+    project_id = project_payload["project_id"]
+    source = projects.add_uploaded_sources(project_id, owner_id, None, [
+        ("sales.csv", None, "Sales", pd.DataFrame({"Net": [10.0], "Cost": [4.0]})),
+    ])[0]
+    project = projects._projects[project_id]
+    project.storage_mode = "persistent"
+    project.version = 4
+    calls = []
+
+    class Result:
+        def fetchone(self):
+            return (5,)
+
+    class Connection:
+        def execute(self, query, parameters):
+            calls.append((query, parameters))
+            return Result()
+
+    @contextmanager
+    def transaction(*args, **kwargs):
+        yield Connection(), "company:test"
+
+    monkeypatch.setattr(storage, "enabled", lambda: True)
+    monkeypatch.setattr(storage.postgres_storage, "transaction", transaction)
+    try:
+        saved = projects.approve_semantic_measures(project_id, owner_id, None, [{
+            "temporary_measure_id": "arex_ephemeral_1", "name": "Beneficio bruto",
+            "description": "Ventas netas menos costo",
+            "business_definition": "Ventas netas menos costo de ventas.",
+            "source_id": source["source_id"], "expression": "SUM(Net) - SUM(Cost)",
+            "unit": "DOP", "currency": "DOP", "aggregation_type": "additive",
+            "semi_additive": None,
+        }], expected_revision=4)
+
+        assert saved["revision"] == project.version == 5
+        assert "update arex_agent.consolidation_projects" in calls[0][0].lower()
+        metadata = storage._project_values(project)[2]
+        measure = metadata["semantic_catalog"]["measures"][0]
+        assert measure["governance"]["approved_by"] == owner_id
+        assert measure["governance"]["version"] == 1
+        assert measure["governance"]["source_versions"][source["source_id"]]
+    finally:
+        projects.delete_project(project_id, owner_id, None)
+
+
 def test_snapshot_format_is_updated_only_after_transaction_commit(monkeypatch: pytest.MonkeyPatch) -> None:
     owner_id = "00000000-0000-4000-8000-000000000125"
     project_payload = projects.create_project(owner_id, None, "Snapshot rollback")

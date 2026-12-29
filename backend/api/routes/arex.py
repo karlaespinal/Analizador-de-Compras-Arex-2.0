@@ -2,22 +2,27 @@
 
 import json
 import logging
+import os
 from collections import deque
 from collections.abc import Iterator
 from threading import Lock
 from time import monotonic
 
-from fastapi import Header, Form, Request, APIRouter, Depends, File, HTTPException, UploadFile, Response
+from fastapi import Header, Form, Request, APIRouter, Depends, File, HTTPException, UploadFile, Response, Query
 from fastapi.responses import StreamingResponse
 from fastapi.concurrency import run_in_threadpool
 
 from backend.services.arex_agent import providers, transport
 from backend.schemas.arex import (
-    AgentReportRequest, ApplyRequest, ProjectedTemplateRequest, ArexDataUndoRequest, ArexChatRequest, ArexCompanyRequest,
-    ArexKeyRequest, ArexPreferences, Provider, ArexProjectedUndoRequest,
+    AgentReportRequest, ApplyRequest, ProjectedTemplateRequest, ArexDataUndoRequest, ArexChatRequest, ArexCompanyRequest, ProjectDraftApproval,
+    ArexKeyRequest, ArexPreferences, ArexAutonomyRequest, Provider, ArexProjectedUndoRequest,
 )
 from backend.security import get_current_user
-from backend.services.arex_agent import sales, policy, storage
+from backend.services.arex_agent import (
+    sales, policy, storage, project_preview, project_orchestrator, semantic_planner, autonomy, request_trace,
+)
+from backend.services.consolidation.projects import ConsolidationError
+from backend.services.consolidation.analytics.engine import AnalyticsQueryError
 from backend.services.arex_agent.gemini import is_key_error
 from backend.services.arex_agent.registry import dispatch
 from backend.services.arex_agent.context import Context, company_role
@@ -28,9 +33,12 @@ from backend.services.arex_agent.proposals import editor_event, projected_event,
 from backend.services.arex_tools import apply_projected_proposal, discard_projected_proposal
 from backend.services.data_sessions import DataSessionError, pin_data_session
 from backend.services.projected_sessions import ProjectedResultError
-from backend.services.projected_settings import ProjectedSettingsError, verify_projected_company
+from backend.services.projected_settings import ProjectedSettingsError, verify_projected_company, verify_projected_company_write
+
+from .arex_runs import router as project_runs_router
 
 router = APIRouter(prefix="/arex", tags=["arex"])
+router.include_router(project_runs_router)
 MAX_AUDIO_BYTES = 8 * 1024 * 1024
 ALLOWED_AUDIO_TYPES = {"audio/webm", "audio/ogg", "audio/mp4", "audio/mpeg", "audio/wav"}
 RATE_LIMIT_REQUESTS = 10
@@ -89,11 +97,140 @@ def allow_arex_request(user_id: str) -> bool:
         return True
 
 
+def _project_response(request, user, company_header):
+    """Consulta de proyecto de solo lectura; el proveedor exige autorización persistente vigente."""
+    request_trace.mark("project.context", "completed", revision=request.project.revision,
+                       selected_source_count=len(request.project.source_ids))
+    if request.company_id != company_header:
+        request_trace.mark("request.failed", "failed", failure_category="authorization_error", http_status=403)
+        raise HTTPException(403, "Cambió la empresa activa.")
+    if not allow_arex_request(user["id"]):
+        request_trace.mark("request.failed", "failed", failure_category="authorization_error", http_status=429)
+        raise HTTPException(429, "Límite de mensajes alcanzado. Espera un minuto.")
+
+    def authorize():
+        if request.company_id:
+            verify_projected_company(user, request.company_id)
+        caps = policy.settings(user["id"], request.company_id)
+        if (not caps.query or (request.channel == "voz" and not caps.voice)
+                or (request.sales_options is not None and not caps.filters)):
+            raise HTTPException(403, "Esta consulta no está habilitada en el ámbito actual.")
+
+    try:
+        authorize()
+        selected_tool = project_orchestrator.select_tool(request.message)
+        request_trace.mark("intent.classified", "completed",
+                           intent=selected_tool.intent or "semantic_analytics")
+        request_trace.mark("tool.selected", "completed", tool=selected_tool.name,
+                           intent=selected_tool.intent or "semantic_analytics")
+        request_trace.mark("sources.selected", "completed", source_count=len(request.project.source_ids))
+        if request.sales_options is not None and selected_tool.requires_provider_authorization:
+            raise HTTPException(422, "El análisis semántico no combina los filtros específicos del informe de ventas.")
+        connection = None
+        if selected_tool.requires_provider_authorization:
+            if os.getenv("AREX_F6_LOCAL") != "1":
+                raise HTTPException(503, "La planificación semántica F6 está desactivada. Habilítala solo en desarrollo local.")
+            if not request.company_id:
+                raise HTTPException(409, "Selecciona una empresa activa para comprobar la autorización de AREX.")
+            settings = _settings(user["id"])
+            provider = settings.preferences.provider
+            connection = settings.connections[provider]
+            personal_key = provider in settings.personal and bool(connection.key)
+            if not personal_key:
+                raise HTTPException(503, "Configura y valida la API Key personal del proveedor seleccionado en Configuraciones.")
+            authorization = autonomy.read_authorization(
+                user, request.company_id, provider, connection.model, personal_key,
+            )
+            if not authorization["authorized"]:
+                if authorization["status"] == "renew_consent":
+                    raise HTTPException(403, "Cambió el proveedor, modelo o alcance. Revisa y renueva la autorización en Configuraciones → AREX IA.")
+                raise HTTPException(403, "Activa la planificación inteligente y autorízala una vez en Configuraciones → AREX IA.")
+        request_trace.mark("authorization.checked", "completed")
+        preview = project_orchestrator.execute(project_orchestrator.ProjectTask(
+            project=request.project,
+            message=request.message,
+            owner_id=user["id"],
+            company_id=request.company_id,
+            conversation_id=request.conversation_id,
+            sales_options=request.sales_options,
+        ), connection=connection)
+        authorize()
+    except semantic_planner.SemanticPlanningError as exc:
+        request_trace.mark("request.failed", "failed", failure_category="provider_error", http_status=exc.status_code)
+        raise HTTPException(exc.status_code, exc.detail) from None
+    except autonomy.AutonomyError as exc:
+        request_trace.mark("request.failed", "failed", failure_category="authorization_error", http_status=exc.status_code)
+        raise HTTPException(exc.status_code, exc.detail) from None
+    except HTTPException as exc:
+        request_trace.mark("request.failed", "failed",
+                           failure_category="authorization_error" if exc.status_code in {403, 429} else "semantic_planning_error",
+                           http_status=exc.status_code)
+        raise
+    except (ProjectedSettingsError, storage.StorageError, ConsolidationError,
+            AnalyticsQueryError) as exc:
+        request_trace.mark("request.failed", "failed",
+                           failure_category="catalog_or_project_error" if not isinstance(exc, AnalyticsQueryError)
+                           else "analytics_engine_error", http_status=exc.status_code)
+        messages = {403: "Sin acceso a este proyecto.", 404: "Proyecto o fuente no disponible.",
+                    409: "El proyecto cambió. Actualiza la selección antes de consultar.",
+                    429: "El motor está ocupado. Intenta la consulta de nuevo."}
+        raise HTTPException(exc.status_code, messages.get(exc.status_code, "No se pudo validar la vista previa.")) from exc
+    payload = preview.model_dump(mode="json")
+    semantic = payload.get("semantic_query") or {}
+    result = semantic.get("result") or {}
+    presentation = semantic.get("presentation") or {}
+    chart = presentation.get("chart") or {}
+    request_trace.mark("result.assembled", "completed", result_row_count=len(result.get("records", [])),
+                       result_column_count=len(result.get("columns", [])),
+                       memory_status=(semantic.get("conversation_memory") or {}).get("status"))
+    request_trace.mark("presentation.generated", "completed",
+                       chart_type=chart.get("type", "none"))
+    request_trace.mark("http.response", "completed", http_status=200)
+    payload["diagnostic_trace"] = request_trace.snapshot()
+    events = [_event({"ui": {"type": "project_preview", "data": payload}}),
+              _event({"text": preview.summary}), _event({"done": True})]
+    return StreamingResponse(iter(events), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+@router.post("/project-drafts")
+def open_draft(
+    request: ProjectDraftApproval,
+    current_user: dict[str, str] = Depends(get_current_user),
+    company: str | None = Header(default=None, alias="X-AREX-Company"),
+) -> dict:
+    """Acción de interfaz con aprobación puntual. No se registra como herramienta del proveedor."""
+    owner = current_user["id"]
+    if company != request.company_id:
+        raise HTTPException(403, "Cambió la empresa activa.")
+    if not allow_arex_request(owner):
+        raise HTTPException(429, "Espera un minuto antes de crear otra copia.")
+
+    def authorize():
+        if company:
+            verify_projected_company_write(current_user, company)
+        caps = policy.settings(owner, company)
+        if not (caps.query and caps.add and caps.edit):
+            raise HTTPException(403, "No tienes permiso para crear y editar una copia.")
+
+    try:
+        authorize()
+        return project_preview.open_draft(request.project, owner, company, request.plan_id, authorize)
+    except (ProjectedSettingsError, storage.StorageError, ConsolidationError, AnalyticsQueryError) as exc:
+        messages = {403: "No tienes permiso para preparar esta copia.", 404: "Proyecto o fuente no disponible.",
+                    409: "El plan cambió. Vuelve a revisar la propuesta.", 413: "La copia excede la memoria disponible.",
+                    429: "El motor está ocupado.", 503: "Comprueba la capacidad de proyectos temporales y la conexión."}
+        raise HTTPException(exc.status_code, messages.get(exc.status_code, "No se pudo crear el borrador.")) from exc
+
+
 @router.post("/chat/stream")
 def stream_chat(
     request: ArexChatRequest,
     current_user: dict[str, str] = Depends(get_current_user),
+    company_header: str | None = Header(default=None, alias="X-AREX-Company"),
 ) -> StreamingResponse:
+    if request.project is not None:
+        return _project_response(request, current_user, company_header)
     targets = _settings(current_user["id"]).targets()
     direct = bool(not request.publication and request.data_enabled and (request.result_id or request.dataset_id) and sales.direct_request(request.message))
     if not targets and not direct:
@@ -121,7 +258,8 @@ def stream_chat(
         try:
             ctx = Context(current_user["id"], request.dataset_id, request.company_id,
                           role=company_role(current_user, request.company_id), instruction=request.message,
-                          **request.model_dump(exclude={"final", "message", "history", "company_id", "dataset_id"}))
+                          **request.model_dump(exclude={"final", "message", "history", "company_id", "dataset_id", "project",
+                                                        "sales_options"}))
             from backend.services.arex_agent.business import bind
             ctx.reauthorize = lambda: company_role(current_user, request.company_id)
             bind(ctx)
@@ -381,6 +519,48 @@ def arex_configuration(
     current_user: dict[str, str] = Depends(get_current_user),
 ) -> dict[str, object]:
     return _settings(current_user["id"]).public()
+
+
+def _autonomy_provider(user_id: str):
+    settings = _settings(user_id)
+    provider = settings.preferences.provider
+    connection = settings.connections[provider]
+    personal_key = provider in settings.personal and bool(connection.key)
+    return settings, provider, connection, personal_key
+
+
+@router.get("/configuration/autonomy")
+def get_arex_autonomy(
+    company_id: str = Query(pattern=r"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"),
+    current_user: dict = Depends(get_current_user),
+):
+    try:
+        _, provider, connection, personal_key = _autonomy_provider(current_user["id"])
+        state = autonomy.read_authorization(
+            current_user, company_id, provider, connection.model, personal_key,
+        )
+        return {**state, "gate_enabled": os.getenv("AREX_F6_LOCAL") == "1"}
+    except autonomy.AutonomyError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
+
+
+@router.put("/configuration/autonomy")
+def update_arex_autonomy(
+    request: ArexAutonomyRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    if request.enabled and os.getenv("AREX_F6_LOCAL") != "1":
+        raise HTTPException(503, "La planificación semántica F6 solo se puede habilitar en el perfil local de desarrollo.")
+    try:
+        _, provider, connection, personal_key = _autonomy_provider(current_user["id"])
+        state = autonomy.update_authorization(
+            current_user, request.company_id, enabled=request.enabled,
+            explicit_consent=request.explicit_consent, consent_version=request.consent_version,
+            provider=provider, model=connection.model, personal_key=personal_key,
+        )
+        return {**state, "gate_enabled": os.getenv("AREX_F6_LOCAL") == "1"}
+    except autonomy.AutonomyError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
 
 
 @router.post("/configuration/preferences")

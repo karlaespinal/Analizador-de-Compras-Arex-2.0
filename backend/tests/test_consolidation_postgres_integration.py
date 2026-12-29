@@ -12,6 +12,7 @@ import pytest
 import backend.config
 from backend.services.arex_agent import storage as postgres_storage
 from backend.services.consolidation import executions, projects, storage
+from backend.services.consolidation.analytics import indicator_drafts
 from backend.services.consolidation import transforms
 from backend.services.consolidation.analytics.engine import run_query
 from backend.services.consolidation.profiling import profile_dataframe
@@ -68,18 +69,21 @@ def test_postgres_role_rls_cold_recovery_and_company_isolation() -> None:
             "select c.relname, c.relrowsecurity from pg_class c "
             "join pg_namespace n on n.oid=c.relnamespace "
             "where n.nspname='arex_agent' and c.relname = any(%s)",
-            (["consolidation_projects", "consolidation_sources", "consolidation_relationships"],),
+            (["consolidation_projects", "consolidation_sources", "consolidation_relationships",
+              "consolidation_indicator_drafts"],),
         ).fetchall()
         assert {name for name, enabled in rls_tables if enabled} == {
             "consolidation_projects", "consolidation_sources", "consolidation_relationships",
+            "consolidation_indicator_drafts",
         }
 
         policies = db.execute(
             "select tablename, policyname, cmd, roles, qual, with_check from pg_policies "
             "where schemaname='arex_agent' and tablename = any(%s)",
-            (["consolidation_projects", "consolidation_sources", "consolidation_relationships"],),
+            (["consolidation_projects", "consolidation_sources", "consolidation_relationships",
+              "consolidation_indicator_drafts"],),
         ).fetchall()
-        assert len(policies) == 6
+        assert len(policies) == 8
         for _, policy, command, roles, using, with_check in policies:
             assert "arex_agent_runtime" in roles
             assert using and "arex_agent.scope" in using and "arex_agent.actor" in using
@@ -105,7 +109,8 @@ def test_postgres_role_rls_cold_recovery_and_company_isolation() -> None:
             assert db.execute(
                 "select has_schema_privilege(current_user, 'arex_agent', 'USAGE')"
             ).fetchone()[0]
-            for table in ("consolidation_projects", "consolidation_sources", "consolidation_relationships"):
+            for table in ("consolidation_projects", "consolidation_sources", "consolidation_relationships",
+                          "consolidation_indicator_drafts"):
                 for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
                     assert db.execute(
                         "select has_table_privilege(current_user, %s, %s)",
@@ -162,6 +167,36 @@ def test_postgres_role_rls_cold_recovery_and_company_isolation() -> None:
         saved = projects.persist_project(project_id, owner_id, company_id)
         assert saved["storage_mode"] == "persistent"
         assert saved["version"] == 1
+
+        draft = indicator_drafts.create_indicator_draft(
+            owner_id, company_id, project_id, name="KPIs de prueba", project_revision=7,
+            items=[{"candidate_id": "candidate-rev-7", "dimension_id": "dimension-family",
+                    "visualization": "table"}],
+        )
+        assert draft["status"] == "draft" and not draft["stale"] and draft["revision"] == 1
+        reopened = indicator_drafts.list_indicator_drafts(owner_id, company_id, project_id, 7)
+        assert len(reopened["items"]) == 1 and reopened["items"][0]["definition"]["items"][0]["candidate_id"] == "candidate-rev-7"
+        assert not reopened["items"][0]["stale"]
+        stale = indicator_drafts.list_indicator_drafts(owner_id, company_id, project_id, 8)
+        assert stale["items"][0]["stale"]
+        updated_draft = indicator_drafts.update_indicator_draft(
+            owner_id, company_id, project_id, draft["draft_id"], expected_draft_revision=1,
+            name="KPIs actualizados", project_revision=8,
+            items=[{"candidate_id": "candidate-rev-8", "dimension_id": None, "visualization": "kpi"}],
+        )
+        assert updated_draft["revision"] == 2 and not updated_draft["stale"]
+        with pytest.raises(indicator_drafts.IndicatorDraftError) as conflict:
+            indicator_drafts.update_indicator_draft(
+                owner_id, company_id, project_id, draft["draft_id"], expected_draft_revision=1,
+                name="Conflicto", project_revision=8,
+                items=[{"candidate_id": "candidate-rev-8", "dimension_id": None, "visualization": "kpi"}],
+            )
+        assert conflict.value.status_code == 409
+        with pytest.raises(indicator_drafts.IndicatorDraftError) as isolation:
+            indicator_drafts.list_indicator_drafts(owner_id, other_company_id, project_id, 8)
+        assert isolation.value.status_code == 404
+        indicator_drafts.delete_indicator_draft(owner_id, company_id, project_id, draft["draft_id"], 2)
+        assert indicator_drafts.list_indicator_drafts(owner_id, company_id, project_id, 8)["items"] == []
 
         processing = projects.get_processing_configuration(project_id, owner_id, company_id)
         pipeline_id = str(uuid4())

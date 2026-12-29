@@ -119,6 +119,7 @@ class QualityRule(BaseModel):
     operator: Literal["eq", "ne", "gt", "gte", "lt", "lte"] | None = None
     target_source_id: str | None = Field(default=None, max_length=64)
     target_column: str | None = Field(default=None, max_length=200)
+    target_columns: list[str] | None = Field(default=None, min_length=2, max_length=5)
 
     @model_validator(mode="after")
     def validate_rule(self) -> "QualityRule":
@@ -129,7 +130,16 @@ class QualityRule(BaseModel):
             raise ValueError("El límite mínimo no puede superar al máximo.")
         if self.type == "compare_columns" and (len(self.columns) != 2 or self.operator is None):
             raise ValueError("La comparación entre columnas requiere dos columnas y un operador.")
-        if self.type == "exists_in_table" and (self.target_source_id is None or self.target_column is None):
+        if self.type in {"unique", "exists_in_table"} and len(set(self.columns)) != len(self.columns):
+            raise ValueError("La clave contiene columnas repetidas.")
+        if self.type == "exists_in_table" and len(self.columns) > 1:
+            if (not self.target_source_id or self.target_column or not self.target_columns
+                    or len(self.target_columns) != len(self.columns)
+                    or len(set(self.target_columns)) != len(self.columns)):
+                raise ValueError("Cada componente de la clave requiere una columna de destino distinta.")
+        elif self.target_columns is not None:
+            raise ValueError("Las columnas de destino solo se admiten para una referencia compuesta.")
+        elif self.type == "exists_in_table" and (self.target_source_id is None or self.target_column is None):
             raise ValueError("La regla referencial requiere una fuente y una columna de destino.")
         if self.type == "allowed_values" and not self.values:
             raise ValueError("La regla de valores permitidos requiere al menos un valor.")

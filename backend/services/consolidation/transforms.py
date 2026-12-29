@@ -748,7 +748,7 @@ def _rule_failure(frame: pd.DataFrame, rule: dict[str, Any], source_loader: Call
             invalid |= series.astype("string").str.strip().eq("").fillna(False)
         return invalid
     if rule_type == "unique" and series is not None:
-        return series.notna() & series.duplicated(keep=False)
+        return frame[columns].notna().all(axis=1) & frame.duplicated(subset=columns, keep=False)
     if rule_type == "range" and series is not None:
         numeric = pd.to_numeric(series, errors="coerce")
         invalid = series.notna() & numeric.isna()
@@ -796,6 +796,14 @@ def _rule_failure(frame: pd.DataFrame, rule: dict[str, Any], source_loader: Call
         return left.notna() & right.notna() & ~matched.fillna(False)
     if rule_type == "exists_in_table" and series is not None:
         target_id, target_column = rule.get("target_source_id"), rule.get("target_column")
+        if len(columns) > 1:
+            targets = rule.get("target_columns")
+            if not target_id or not targets or len(targets) != len(columns):
+                raise TransformationError("Faltan columnas de la clave de destino.")
+            target = source_loader(str(target_id))
+            lookup = pd.MultiIndex.from_frame(target[targets].dropna())
+            keys = pd.MultiIndex.from_frame(frame[columns])
+            return frame[columns].notna().all(axis=1) & ~keys.isin(lookup)
         if not target_id or not target_column:
             raise TransformationError("La regla referencial requiere fuente y columna de destino.")
         target = source_loader(str(target_id))
