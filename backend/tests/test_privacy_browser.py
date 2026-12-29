@@ -27,7 +27,13 @@ def test_gate_browser(tmp_path):
                 const session = id => id ? {user:{id}, access_token:id} : null
                 window.switchUser = id => changed('SIGNED_IN',session(id))
                 return {auth:{
-                  getSession: async()=>({data:{session:session(window.identity)}}),
+                  getSession: async()=>{
+                    if (sessionStorage.getItem('delayAuth')) {
+                      sessionStorage.removeItem('delayAuth')
+                      await new Promise(resolve=>{window.resumeSession=resolve})
+                    }
+                    return {data:{session:session(window.identity)}}
+                  },
                   onAuthStateChange(fn){changed=fn;return {data:{subscription:{}}}},
                   signOut:async()=>{changed('SIGNED_OUT',null);return {}}
                 }}
@@ -112,10 +118,15 @@ def test_gate_browser(tmp_path):
         privacy = "/api/v1/privacy/status"
         appearance = "/api/v1/preferences/appearance"
         held.update({privacy: None, appearance: None})
+        page.evaluate("sessionStorage.setItem('delayAuth','1')")
+        page.reload()
+        page.wait_for_function("typeof window.resumeSession === 'function'")
+        assert not page.locator("#app > *").count()
+        assert page.locator("#app").get_attribute("aria-busy") == "true"
+        assert held[privacy] is None and held[appearance] is None
         with page.expect_request("**" + privacy):
-            page.reload()
-        page.locator(".startup-state[aria-busy=true]").wait_for()
-        assert not page.locator(".privacy-screen, .app-shell").count()
+            page.evaluate("window.resumeSession()")
+        assert not page.locator(".startup-state, .auth-page, .privacy-screen, .app-shell").count()
         assert held[appearance] is None
         with page.expect_request("**" + appearance):
             held.pop(privacy).fulfill(json={"accepted": True, "policy_version": "1.0",

@@ -93,20 +93,6 @@ function applyTheme() {
   try { window.localStorage.setItem('arex-native-theme', theme) } catch { /* La preferencia sigue activa durante esta sesión. */ }
 }
 
-function loadingView(message) {
-  const card = document.createElement('section')
-  card.className = 'startup-state-card'
-  const title = document.createElement('strong')
-  title.textContent = 'AREX 2.0'
-  const detail = document.createElement('p')
-  detail.textContent = message
-  card.append(title, detail)
-  const state = document.createElement('main')
-  state.className = 'startup-state'
-  state.append(card)
-  root.replaceChildren(state)
-}
-
 function setApiPolling(active) {
   if (!active) {
     if (apiTimer) window.clearInterval(apiTimer)
@@ -209,10 +195,12 @@ function render() {
   applyTheme()
   if (!authState.session) disposeArexChat()
   if (authState.loading) {
-    loadingView('Comprobando la sesión segura…')
+    // Wait for Supabase before choosing a public or protected route.
+    root.setAttribute('aria-busy', 'true')
     return
   }
 
+  root.removeAttribute('aria-busy')
   if (authState.passwordRecovery && currentRoute() !== 'reset-password') {
     navigate('reset-password', { replace: true })
     return

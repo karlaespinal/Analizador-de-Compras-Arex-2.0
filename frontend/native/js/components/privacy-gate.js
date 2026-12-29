@@ -55,7 +55,7 @@ export function createPrivacyGate(root, { token, onAccepted, onSignOut }) {
   const screen = element('main', 'privacy-screen')
   // Keep the public sign-in view stable. Never leave a previous account's
   // dashboard visible while verifying the new session.
-  const previous = root.querySelector(':scope > .auth-page, :scope > .startup-state')
+  const previous = root.querySelector(':scope > .auth-page')
   if (previous) {
     previous.inert = true
     previous.setAttribute('aria-busy', 'true')
