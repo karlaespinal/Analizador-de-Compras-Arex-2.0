@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import httpx
 from supabase import create_client
 
 from backend.config import get_supabase_credentials
@@ -68,6 +69,47 @@ def _require_company_admin(client, company_id: str) -> None:
         raise CompanyManagementError("Se requiere permiso de administración para esta empresa.", 403)
 
 
+def _require_global_admin(client) -> None:
+    _ensure_not_blocked(client)
+    if _rpc(client, "es_superadministrador") is not True:
+        raise CompanyManagementError("Solo el titular de AREX puede administrar cuentas globales.", 403)
+
+
+def list_global_users(user: dict[str, str]) -> dict:
+    client = _client_for_user(user.get("access_token"))
+    _require_global_admin(client)
+    users = _rpc(client, "arex_directorio_global", detail="No se pudo cargar el directorio global.")
+    if not isinstance(users, list):
+        raise CompanyManagementError("Directorio global no disponible.")
+    return {"users": users}
+
+
+def set_global_block(user: dict[str, str], target: str, blocked: bool) -> dict:
+    client = _client_for_user(user.get("access_token"))
+    _require_global_admin(client)
+    if target == user["id"]:
+        raise CompanyManagementError("No puedes modificar el acceso de tu propia cuenta.", 403)
+    # The deployed name of supabase/functions/control-accesos is swift-responder.
+    # Only the Edge Function has admin credentials. It checks the caller again.
+    url, key = get_supabase_credentials()
+    try:
+        result = httpx.post(
+            f"{url}/functions/v1/swift-responder",
+            headers={"apikey": key, "Authorization": f"Bearer {user['access_token']}"},
+            json={"usuario_id": target, "bloquear": blocked}, timeout=15,
+        )
+        if result.status_code in (401, 403, 409):
+            raise CompanyManagementError("El cambio de acceso no está autorizado.", result.status_code)
+        result.raise_for_status()
+        if result.json().get("ok") is not True:
+            raise CompanyManagementError("No se confirmó el cambio de acceso.")
+    except CompanyManagementError:
+        raise
+    except (httpx.HTTPError, ValueError, AttributeError) as exc:
+        raise CompanyManagementError("No se confirmó el cambio. Actualiza el directorio antes de reintentar.") from exc
+    return {"ok": True}
+
+
 def get_company_context(user: dict[str, str]) -> dict:
     """Devuelve exclusivamente el contexto que Supabase autoriza al usuario."""
     client = _client_for_user(user.get("access_token"))
@@ -86,6 +128,8 @@ def get_company_context(user: dict[str, str]) -> dict:
 
     global_role = context.get("rol_global")
     global_code = global_role.get("codigo") if isinstance(global_role, dict) else None
+    if global_code == "superadmin_arex" and _rpc(client, "es_superadministrador") is not True:
+        global_role = global_code = None
     companies: dict[str, dict] = {}
     for membership in context.get("membresias", []):
         if not isinstance(membership, dict) or membership.get("activo") is not True:
@@ -93,6 +137,8 @@ def get_company_context(user: dict[str, str]) -> dict:
         company = membership.get("empresa")
         role = membership.get("rol")
         if not isinstance(company, dict) or not company.get("id") or not isinstance(role, dict):
+            continue
+        if role.get("codigo") == "superadmin_arex":
             continue
         companies[str(company["id"])] = {
             "id": str(company["id"]),
@@ -107,6 +153,8 @@ def get_company_context(user: dict[str, str]) -> dict:
     if global_code == "superadmin_arex":
         for company in context.get("empresas", []):
             if not isinstance(company, dict) or not company.get("id"):
+                continue
+            if str(company["id"]) in companies:
                 continue
             companies[str(company["id"])] = {
                 "id": str(company["id"]),

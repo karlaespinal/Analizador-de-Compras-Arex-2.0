@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 
 class CompanyMemberRequest(BaseModel):
@@ -25,3 +25,8 @@ class CompanyMemberRequest(BaseModel):
 
 class CompanyMemberUpdateRequest(CompanyMemberRequest):
     active: bool
+
+
+class GlobalBlockRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    blocked: StrictBool

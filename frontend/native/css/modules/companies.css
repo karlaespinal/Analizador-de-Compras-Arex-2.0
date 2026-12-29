@@ -53,3 +53,8 @@
 .company-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
 @media (max-width: 760px) { .company-membership { grid-template-columns: minmax(0, 1fr) auto; } .company-membership-meta { grid-column: 1; } .company-membership > button { grid-column: 2; grid-row: 1 / span 2; } .company-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .company-add-form { grid-template-columns: 1fr 1fr; } .company-add-form button { grid-column: 1 / -1; } }
 @media (max-width: 520px) { .company-panel { padding: 14px; } .company-membership { grid-template-columns: 1fr; } .company-membership-meta, .company-membership > button { grid-column: 1; grid-row: auto; } .company-membership > button { justify-self: start; } .company-summary-grid { grid-template-columns: 1fr 1fr; gap: 7px; } .company-summary-card { min-height: 82px; padding: 10px; } .company-add-form { grid-template-columns: 1fr; } .company-add-form button { grid-column: 1; } .company-table-footer { align-items: flex-start; flex-direction: column; } }
+.company-directory .company-members-table td { overflow-wrap: anywhere; }
+.company-directory .company-members-table td:first-child { min-width: 165px; }
+.company-directory .company-members-table td:nth-child(2) { min-width: 160px; }
+.company-directory .company-members-table td div { margin-top: 4px; }
+.company-directory .company-members-table td strong { color: var(--text-strong); }

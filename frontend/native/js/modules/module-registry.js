@@ -9,7 +9,7 @@ import { disposeSellers, renderSellers } from './sellers.js'
 import { disposeReports, renderReports } from './reports.js'
 import { disposeConfigurations, renderConfigurations } from './configurations.js?v=20261217-arex-status-stability'
 import { disposeConsolidation, renderConsolidation } from './consolidation.js?v=20261220-phase61-mdm'
-import { disposeCompanies, renderCompanies } from './companies.js?v=20261218-company-admin'
+import { disposeCompanies, renderCompanies } from './companies.js?v=20261229-directory'
 
 const modules = new Map([
   ['datos-lineal', { render: renderDataLineal, dispose: disposeDataLineal }],

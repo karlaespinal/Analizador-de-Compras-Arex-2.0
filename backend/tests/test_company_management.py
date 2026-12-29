@@ -71,6 +71,10 @@ class _Rpc:
             return _Response(self.client.blocked)
         if self.name == "obtener_contexto_usuario":
             return _Response(self.client.context)
+        if self.name == "es_superadministrador":
+            return _Response(self.client.owner)
+        if self.name == "arex_directorio_global":
+            return _Response([{"id": OTHER_ID, "memberships": []}])
         if self.name == "es_admin_empresa":
             return _Response(self.params.get("p_empresa_id") in self.client.admin_companies)
         if self.name == "es_miembro_empresa":
@@ -89,6 +93,7 @@ class _Rpc:
 class _Client:
     def __init__(self, *, admin: bool = True, blocked: bool = False) -> None:
         self.user_id = ADMIN_ID
+        self.owner = False
         self.admin = admin
         self.blocked = blocked
         self.admin_companies = {COMPANY_A} if admin else set()
@@ -166,6 +171,7 @@ def test_context_returns_only_active_authenticated_memberships(monkeypatch) -> N
 
 def test_superadmin_context_uses_only_companies_from_authorized_context(monkeypatch) -> None:
     client = _Client()
+    client.owner = True
     client.context["rol_global"] = {"codigo": "superadmin_arex", "nombre": "Superadministrador AREX"}
     client.context["empresas"] = [{"id": COMPANY_B, "nombre": "Empresa global"}]
     _use_client(monkeypatch, client)
@@ -358,3 +364,64 @@ def test_membership_migration_checks_blocked_users_and_preserves_unique_upsert()
     assert "u.email_confirmed_at is not null" in source
     assert "on conflict (empresa_id, usuario_id) do update" in source
     assert "La empresa debe conservar al menos un administrador." in source
+
+
+def test_role_label_alone_never_grants_global_access(monkeypatch):
+    client = _Client()
+    client.context["rol_global"] = {"codigo": "superadmin_arex"}
+    client.context["empresas"] = [{"id": COMPANY_B, "nombre": "Otra"}]
+    _use_client(monkeypatch, client)
+    result = companies.get_company_context(USER)
+    assert result["global_role"] is None
+    assert [company["id"] for company in result["companies"]] == [COMPANY_A]
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_company_admin_cannot_read_or_block_global_users(monkeypatch, blocked):
+    client = _Client(blocked=blocked)
+    _use_client(monkeypatch, client)
+    app.dependency_overrides[get_current_user] = lambda: USER
+    try:
+        api = TestClient(app)
+        assert api.get("/api/v1/companies/global/users").status_code == 403
+        assert api.patch(f"/api/v1/companies/global/users/{MEMBER_ID}/block",
+                         json={"blocked": True}).status_code == 403
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+    assert ("arex_directorio_global", {}) not in client.rpc_calls
+
+
+def test_directory_includes_new_accounts_without_membership_and_protects_owner(monkeypatch):
+    client = _Client()
+    client.owner = True
+    _use_client(monkeypatch, client)
+    app.dependency_overrides[get_current_user] = lambda: USER
+    try:
+        api = TestClient(app)
+        result = api.get("/api/v1/companies/global/users")
+        assert result.status_code == 200
+        assert "no-store" in result.headers["cache-control"]
+        assert result.json()["users"] == [{"id": OTHER_ID, "memberships": []}]
+        assert api.patch(f"/api/v1/companies/global/users/{ADMIN_ID}/block",
+                         json={"blocked": True}).status_code == 403
+        assert api.patch(f"/api/v1/companies/global/users/{MEMBER_ID}/block",
+                         json={"blocked": "false"}).status_code == 422
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+@pytest.mark.parametrize("blocked", [True, False])
+def test_owner_block_forwards_user_session_to_existing_function(monkeypatch, blocked):
+    client = _Client()
+    client.owner = True
+    _use_client(monkeypatch, client)
+    monkeypatch.setattr(companies, "get_supabase_credentials", lambda: ("https://example.invalid", "public"))
+
+    def post(url, *, headers, json, timeout):
+        assert url == "https://example.invalid/functions/v1/swift-responder"
+        assert headers == {"apikey": "public", "Authorization": "Bearer synthetic-user-token"}
+        assert json == {"usuario_id": MEMBER_ID, "bloquear": blocked}
+        return companies.httpx.Response(200, json={"ok": True}, request=companies.httpx.Request("POST", url))
+
+    monkeypatch.setattr(companies.httpx, "post", post)
+    assert companies.set_global_block(USER, MEMBER_ID, blocked) == {"ok": True}
