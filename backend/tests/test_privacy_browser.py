@@ -42,6 +42,8 @@ def test_gate_browser(tmp_path):
         if url.hostname != "arex.test":
             return route.abort()
         if path == "/config.js":
+            if state.get("missing_config"):
+                return route.fulfill(status=503, body="Service Unavailable")
             return route.fulfill(content_type="text/javascript", body="window.AREX_CONFIG={supabaseUrl:'https://arex.test',supabaseAnonKey:'fake'}")
         if path.startswith("/api/"):
             user = request.headers.get("authorization", "").removeprefix("Bearer ")
@@ -79,6 +81,17 @@ def test_gate_browser(tmp_path):
                                  (";localStorage.setItem('arex-native-theme','dark')" if dark else ""))
             page.goto("https://arex.test/#/dashboard")
             return page
+
+        state["missing_config"] = True
+        guest = open_page(None, 1280, 940, True)
+        retry = guest.get_by_role("button", name="Reintentar")
+        retry.wait_for()
+        assert not guest.locator(".auth-form, .app-shell").count()
+        assert "config.js" not in guest.locator(".auth-feedback").inner_text()
+        state["missing_config"] = False
+        retry.click()
+        guest.locator(".auth-form .auth-submit").wait_for()
+        guest.close()
 
         page = open_page("first", 1280, 940, True)
         page.locator(".privacy-error").wait_for()

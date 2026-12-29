@@ -155,7 +155,7 @@ export function initializeAuth() {
 
 async function requireClient() {
   const supabase = client ?? await getClient()
-  if (!supabase) throw new Error('Supabase no está configurado. Revisa frontend/native/config.js.')
+  if (!supabase) throw new Error('No se pudo cargar la configuración de acceso. Recarga la página.')
   return supabase
 }
 

@@ -92,9 +92,21 @@ export function renderAuthView(root, { mode, configured, callbackError, clientEr
   feedback.setAttribute('role', 'status')
   feedback.setAttribute('aria-live', 'polite')
   feedback.hidden = true
-  const initialMessage = clientError || callbackError || (configured ? '' : 'Supabase no está configurado. Completa la URL y la clave pública en frontend/native/config.js.')
+  const initialMessage = clientError || callbackError || (configured ? '' : 'No se pudo cargar la configuración de acceso. Vuelve a intentarlo.')
   if (initialMessage) showFeedback(feedback, clientError || callbackError ? 'error' : 'info', initialMessage)
   else if (notice?.message) showFeedback(feedback, notice.kind ?? 'success', notice.message)
+
+  card.append(heading, feedback)
+  formSide.append(card)
+  page.append(story, formSide)
+  if (!configured) {
+    const retry = element('button', 'auth-submit', 'Reintentar')
+    retry.type = 'button'
+    retry.addEventListener('click', () => window.location.reload())
+    card.append(retry)
+    root.replaceChildren(page)
+    return
+  }
 
   const form = element('form', 'auth-form')
   form.noValidate = false
@@ -136,7 +148,6 @@ export function renderAuthView(root, { mode, configured, callbackError, clientEr
   }
   const submit = element('button', 'auth-submit', details.submit)
   submit.type = 'submit'
-  submit.disabled = !configured
   form.append(submit)
 
   form.addEventListener('submit', async (event) => {
@@ -154,13 +165,13 @@ export function renderAuthView(root, { mode, configured, callbackError, clientEr
       showFeedback(feedback, 'error', error instanceof Error ? error.message : 'No se pudo completar la solicitud. Inténtalo nuevamente.')
     } finally {
       if (submit.isConnected && !page.inert) {
-        submit.disabled = !configured
+        submit.disabled = false
         submit.textContent = details.submit
       }
     }
   })
 
-  card.append(heading, feedback, form)
+  card.append(form)
   const modeSwitch = element('div', 'auth-mode-switch')
   if (mode === 'login') {
     modeSwitch.append(document.createTextNode('¿Aún no tienes cuenta? '))
@@ -185,7 +196,5 @@ export function renderAuthView(root, { mode, configured, callbackError, clientEr
   }
 
   card.append(modeSwitch, element('p', 'auth-privacy-note', 'Tu contraseña se gestiona de forma segura mediante Supabase.'))
-  formSide.append(card)
-  page.append(story, formSide)
   root.replaceChildren(page)
 }
