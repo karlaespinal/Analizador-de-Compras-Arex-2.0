@@ -402,3 +402,53 @@ test('Worker starts with public Supabase settings and excludes global provider k
   assert.deepEqual(container.state.starts, ['image-v1'])
   assert.deepEqual(container.state.startOptions[0].env, panel)
 })
+
+test('cold start obtains the port only after start', async () => {
+  const container = makeContainer()
+  const getPort = container.getTcpPort.bind(container)
+  container.getTcpPort = port => {
+    assert.ok(container.running, 'requested a port before starting the container')
+    return getPort(port)
+  }
+
+  const response = await makeInstance(container).fetch(request())
+  assert.equal(response.status, 200)
+  assert.deepEqual(container.state.starts, ['image-v1'])
+})
+
+test('a failed port is reacquired without restarting or replaying business traffic', async () => {
+  const container = makeContainer({ running: true })
+  const getPort = container.getTcpPort.bind(container)
+  let lookups = 0
+  container.getTcpPort = port => {
+    if (++lookups === 1) return { async fetch() { throw new Error('failed tunnel') } }
+    return getPort(port)
+  }
+
+  const instance = makeInstance(container)
+  instance.healthTimeoutMs = 500
+  const response = await instance.fetch(request('/example'))
+  assert.equal(response.status, 200)
+  assert.equal(lookups, 2)
+  assert.equal(container.state.starts.length, 0)
+  assert.equal(container.state.requests, 1)
+})
+
+test('rotation binds the port to the new generation', async () => {
+  const container = makeContainer({ running: true, current: 'old' })
+  const getPort = container.getTcpPort.bind(container)
+  container.getTcpPort = port => {
+    const generation = container.state.starts.length
+    const handle = getPort(port)
+    return {
+      async fetch(...args) {
+        if (container.state.starts.length !== generation) throw new Error('stale port')
+        return handle.fetch(...args)
+      },
+    }
+  }
+
+  const response = await makeInstance(container).fetch(request('/example'))
+  assert.equal(await response.text(), 'image-v1')
+  assert.deepEqual(container.state.starts, ['image-v1'])
+})

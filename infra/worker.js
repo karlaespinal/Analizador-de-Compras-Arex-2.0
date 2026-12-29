@@ -27,7 +27,6 @@ export class ArexContainer extends DurableObject {
 
   async ready(container) {
     const image = container.images.arex
-    const port = container.getTcpPort(8080)
 
     const rollout = await this.ctx.storage.get(IMAGE_ROLLOUT_KEY)
     const info = container.running ? await container.inspect() : null
@@ -35,7 +34,7 @@ export class ArexContainer extends DurableObject {
     if (container.running) await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS)
 
     if (container.running && runningImage === image) {
-      this.activePort = await this.waitForHealth(port)
+      this.activePort = await this.waitForHealth(container)
       this.activeImage = image
       this.failedImage = null
       if (rollout) await this.clearRolloutState()
@@ -45,17 +44,17 @@ export class ArexContainer extends DurableObject {
     if (rollout?.image === image) {
       this.failedImage = image
       if (container.running && !runningImage) {
-        this.activePort = await this.waitForHealth(port)
+        this.activePort = await this.waitForHealth(container)
         this.activeImage = null
         return this.activePort
       }
       if (container.running && !rollout.fallbackImage) {
-        this.activePort = await this.waitForHealth(port)
+        this.activePort = await this.waitForHealth(container)
         this.activeImage = runningImage
         return this.activePort
       }
       if (container.running && runningImage === rollout.fallbackImage) {
-        this.activePort = await this.waitForHealth(port)
+        this.activePort = await this.waitForHealth(container)
         this.activeImage = runningImage
         return this.activePort
       }
@@ -63,7 +62,7 @@ export class ArexContainer extends DurableObject {
         if (container.running) await this.stopForImageChange(container)
         this.activePort = null
         this.activeImage = null
-        return this.startImage(container, port, rollout.fallbackImage)
+        return this.startImage(container, rollout.fallbackImage)
       }
       await this.clearRolloutState()
       this.failedImage = null
@@ -76,13 +75,13 @@ export class ArexContainer extends DurableObject {
       this.activeImage = null
     } else if (container.running) {
       // If the runtime cannot identify the image, keep the healthy instance rather than restart blindly.
-      this.activePort = await this.waitForHealth(port)
+      this.activePort = await this.waitForHealth(container)
       this.activeImage = null
       return this.activePort
     }
 
     try {
-      return await this.startImage(container, port, image)
+      return await this.startImage(container, image)
     } catch (error) {
       this.failedImage = image
       try {
@@ -104,7 +103,7 @@ export class ArexContainer extends DurableObject {
         throw error
       }
       try {
-        return await this.startImage(container, port, previousImage)
+        return await this.startImage(container, previousImage)
       } catch (rollbackError) {
         logRolloutFailure('rollback_start', error, rollbackError)
         if (container.running) {
@@ -119,7 +118,7 @@ export class ArexContainer extends DurableObject {
     }
   }
 
-  async startImage(container, port, image) {
+  async startImage(container, image) {
     await container.start({
       image,
       instance: 'standard-2',
@@ -127,7 +126,7 @@ export class ArexContainer extends DurableObject {
       enableInternet: true,
     })
     await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS)
-    this.activePort = await this.waitForHealth(port)
+    this.activePort = await this.waitForHealth(container)
     this.activeImage = image
     if (image === container.images.arex) {
       this.failedImage = null
@@ -161,7 +160,7 @@ export class ArexContainer extends DurableObject {
     if (container.running) await container.destroy('AREX image update drain deadline reached')
   }
 
-  async waitForHealth(port) {
+  async waitForHealth(container) {
     const startedAt = Date.now()
     const deadline = startedAt + (this.healthTimeoutMs ?? HEALTH_TIMEOUT_MS)
     let attempts = 0
@@ -170,6 +169,8 @@ export class ArexContainer extends DurableObject {
     while (Date.now() < deadline) {
       attempts++
       try {
+        // A start or a failed tunnel can invalidate the previous port handle.
+        const port = container.getTcpPort(8080)
         const result = await port.fetch('http://container/api/v1/health', {
           signal: AbortSignal.timeout(3000),
         })
