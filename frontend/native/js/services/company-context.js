@@ -46,6 +46,9 @@ export function loadCompanyContext(userId, token, { force = false } = {}) {
     .then((result) => {
       if (requestGeneration !== generation || state.userId !== userId) return getCompanyContext()
       const companies = Array.isArray(result.companies) ? result.companies : []
+      if (companies.length > 1 || companies.some(company => company.role_code === 'superadmin_arex')) {
+        throw new Error('El contexto no corresponde a una única empresa autorizada.')
+      }
       state = { ...state, loading: false, loaded: true, error: '', companies, globalRole: result.global_role ?? null }
       const selected = getActiveCompanyId()
       if (!companies.some((company) => company.id === selected)) {
@@ -57,11 +60,12 @@ export function loadCompanyContext(userId, token, { force = false } = {}) {
     .catch((error) => {
       if (requestGeneration !== generation || state.userId !== userId) return getCompanyContext()
       state = {
-        ...state,
+        ...state, companies: [], globalRole: null,
         loading: false,
         loaded: false,
         error: error instanceof Error ? error.message : 'No se pudo cargar el contexto empresarial.',
       }
+      setActiveCompanyId(null)
       publish()
       return getCompanyContext()
     })
@@ -72,13 +76,6 @@ export function loadCompanyContext(userId, token, { force = false } = {}) {
       }
     })
   return pending
-}
-
-export function setActiveCompany(companyId) {
-  const company = state.companies.find((item) => item.id === companyId)
-  if (!company) return false
-  setActiveCompanyId(company.id)
-  return true
 }
 
 export function getActiveCompany() {

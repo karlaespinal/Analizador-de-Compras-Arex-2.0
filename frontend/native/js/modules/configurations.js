@@ -255,25 +255,6 @@ async function closeDatabaseConnection(container, connection) {
   }
 }
 
-async function changeCompany(container, companyId) {
-  const current = state
-  current.companyId = companyId
-  setActiveCompanyId(companyId)
-  current.loading = true
-  current.error = ''
-  render(container)
-  try {
-    await loadCompanySettings(current)
-  } catch (error) {
-    if (state === current) current.error = error instanceof Error ? error.message : 'No se pudieron recuperar los ajustes de la empresa.'
-  } finally {
-    if (state === current) {
-      current.loading = false
-      render(container)
-    }
-  }
-}
-
 async function detectAutomatically(container) {
   const current = state
   if (!current.datasetId) return
@@ -704,13 +685,9 @@ function render(container) {
   container.append(renderAppearanceSettings(current, container))
 
   const context = element('section', 'data-native-card projected-settings-context')
-  const companySelect = selectInput('company', [
-    { value: '', label: 'Selecciona una empresa' },
-    ...current.companies.map((company) => ({ value: company.id, label: companyLabel(company) })),
-  ], current.companyId)
-  companySelect.disabled = current.loading || current.saving || !current.companies.length
-  companySelect.addEventListener('change', () => { void changeCompany(container, companySelect.value) })
-  context.append(field('Empresa activa', companySelect, 'native-field'))
+  const company = current.companies.find(item => item.id === current.companyId)
+  context.append(element('p', 'projected-settings-source', company
+    ? 'Empresa activa · ' + companyLabel(company) : 'Sin empresa activa'))
   const source = current.source ?? getActiveDataset()
   const sourceMatchesCompany = !source?.company_id || source.company_id === current.companyId
   context.append(element('p', 'projected-settings-source', source?.dataset_id

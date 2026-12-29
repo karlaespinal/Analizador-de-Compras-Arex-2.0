@@ -74,7 +74,7 @@ class _Rpc:
         if self.name == "es_superadministrador":
             return _Response(self.client.owner)
         if self.name == "arex_directorio_global":
-            return _Response([{"id": OTHER_ID, "memberships": []}])
+            return _Response([{"id": OTHER_ID, "memberships": [{"company": "Hidden"}], "empresa": "Hidden"}])
         if self.name == "es_admin_empresa":
             return _Response(self.params.get("p_empresa_id") in self.client.admin_companies)
         if self.name == "es_miembro_empresa":
@@ -153,23 +153,16 @@ def test_context_returns_only_active_authenticated_memberships(monkeypatch) -> N
         "empresa": {"id": COMPANY_B, "nombre": "Otra empresa"},
         "rol": {"codigo": "analista", "nombre": "Analista"},
     })
-    client.context["membresias"].append({
-        "empresa_id": COMPANY_B,
-        "activo": True,
-        "empresa": {"id": COMPANY_B, "nombre": "RepuestosFinder"},
-        "rol": {"codigo": "analista", "nombre": "Analista"},
-    })
     _use_client(monkeypatch, client)
 
     result = companies.get_company_context(USER)
 
-    assert [company["id"] for company in result["companies"]] == [COMPANY_A, COMPANY_B]
+    assert [company["id"] for company in result["companies"]] == [COMPANY_A]
     assert result["companies"][0]["role_code"] == "admin_empresa"
-    assert result["companies"][1]["role_code"] == "analista"
     assert ("obtener_contexto_usuario", {}) in client.rpc_calls
 
 
-def test_superadmin_context_uses_only_companies_from_authorized_context(monkeypatch) -> None:
+def test_global_owner_only_sees_direct_active_membership(monkeypatch) -> None:
     client = _Client()
     client.owner = True
     client.context["rol_global"] = {"codigo": "superadmin_arex", "nombre": "Superadministrador AREX"}
@@ -178,8 +171,26 @@ def test_superadmin_context_uses_only_companies_from_authorized_context(monkeypa
 
     result = companies.get_company_context(USER)
 
-    assert [company["id"] for company in result["companies"]] == [COMPANY_A, COMPANY_B]
-    assert next(item for item in result["companies"] if item["id"] == COMPANY_B)["role_code"] == "superadmin_arex"
+    assert [company["id"] for company in result["companies"]] == [COMPANY_A]
+    assert result["global_role"]["codigo"] == "superadmin_arex"
+    assert result["companies"][0]["role_code"] == "admin_empresa"
+    with pytest.raises(companies.CompanyManagementError) as denied:
+        companies.list_company_members(USER, COMPANY_B)
+    assert denied.value.status_code == 403
+
+    client.context["membresias"] = []
+    assert companies.get_company_context(USER)["companies"] == []
+
+
+def test_two_active_memberships_fail_closed(monkeypatch):
+    client = _Client()
+    client.context["membresias"].append({
+        "activo": True, "empresa": {"id": COMPANY_B}, "rol": {"codigo": "analista"},
+    })
+    _use_client(monkeypatch, client)
+    with pytest.raises(companies.CompanyManagementError) as denied:
+        companies.get_company_context(USER)
+    assert denied.value.status_code == 403
 
 
 def test_member_listing_is_company_scoped_and_summarizes_membership_state(monkeypatch) -> None:
@@ -401,7 +412,7 @@ def test_directory_includes_new_accounts_without_membership_and_protects_owner(m
         result = api.get("/api/v1/companies/global/users")
         assert result.status_code == 200
         assert "no-store" in result.headers["cache-control"]
-        assert result.json()["users"] == [{"id": OTHER_ID, "memberships": []}]
+        assert result.json()["users"] == [{"id": OTHER_ID}]
         assert api.patch(f"/api/v1/companies/global/users/{ADMIN_ID}/block",
                          json={"blocked": True}).status_code == 403
         assert api.patch(f"/api/v1/companies/global/users/{MEMBER_ID}/block",

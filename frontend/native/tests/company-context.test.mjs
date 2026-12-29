@@ -33,7 +33,7 @@ const contextService = await import('../js/services/company-context.js?company-c
 test('active company selection is authorized, user-scoped, and ignores stale context responses', async () => {
   const firstCompany = { id: 'company-a', nombre: 'RepuestosFinder', role_code: 'admin_empresa', active: true }
   const secondCompany = { id: 'company-b', nombre: 'AREX Test', role_code: 'analista', active: true }
-  let payload = { companies: [firstCompany, secondCompany], global_role: null }
+  let payload = { companies: [firstCompany], global_role: null }
   globalThis.fetch = async () => new Response(JSON.stringify(payload), {
     status: 200,
     headers: { 'content-type': 'application/json' },
@@ -41,15 +41,20 @@ test('active company selection is authorized, user-scoped, and ignores stale con
 
   await contextService.loadCompanyContext('user-one', 'token-one')
   assert.equal(activeCompany.getActiveCompanyId(), firstCompany.id)
-  assert.equal(contextService.setActiveCompany(secondCompany.id), true)
-  assert.equal(contextService.getActiveCompany().role_code, 'analista')
-  assert.equal(contextService.setActiveCompany('company-not-authorized'), false)
+  assert.equal(contextService.setActiveCompany, undefined)
+  payload = { companies: [firstCompany, secondCompany] }
+  const invalid = await contextService.loadCompanyContext('user-one', 'token-one', { force: true })
+  assert.equal(invalid.loaded, false)
+  assert.equal(activeCompany.getActiveCompanyId(), null)
+  assert.equal(contextService.getActiveCompany(), null)
+  payload = { companies: [firstCompany] }
+  await contextService.loadCompanyContext('user-one', 'token-one', { force: true })
 
   payload = { companies: [{ id: 'company-c', nombre: 'Tercera empresa', role_code: 'admin_empresa', active: true }] }
   await contextService.loadCompanyContext('user-two', 'token-two')
   assert.equal(activeCompany.getActiveCompanyId(), 'company-c')
   activeCompany.setCompanyOwner('user-one')
-  assert.equal(activeCompany.getActiveCompanyId(), secondCompany.id)
+  assert.equal(activeCompany.getActiveCompanyId(), firstCompany.id)
   activeCompany.setCompanyOwner('user-two')
   assert.equal(activeCompany.getActiveCompanyId(), 'company-c')
 

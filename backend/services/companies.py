@@ -81,7 +81,8 @@ def list_global_users(user: dict[str, str]) -> dict:
     users = _rpc(client, "arex_directorio_global", detail="No se pudo cargar el directorio global.")
     if not isinstance(users, list):
         raise CompanyManagementError("Directorio global no disponible.")
-    return {"users": users}
+    fields = {"id", "name", "email", "registered_at", "last_sign_in_at", "confirmed", "blocked", "is_owner"}
+    return {"users": [{k: v for k, v in row.items() if k in fields} for row in users]}
 
 
 def set_global_block(user: dict[str, str], target: str, blocked: bool) -> dict:
@@ -150,21 +151,8 @@ def get_company_context(user: dict[str, str]) -> dict:
             "active": True,
         }
 
-    if global_code == "superadmin_arex":
-        for company in context.get("empresas", []):
-            if not isinstance(company, dict) or not company.get("id"):
-                continue
-            if str(company["id"]) in companies:
-                continue
-            companies[str(company["id"])] = {
-                "id": str(company["id"]),
-                "nombre": company.get("nombre") or "Empresa",
-                "nombre_comercial": company.get("nombre_comercial"),
-                "pais": company.get("pais"),
-                "role_code": "superadmin_arex",
-                "role_name": global_role.get("nombre", "Superadministrador AREX"),
-                "active": True,
-            }
+    if len(companies) > 1:
+        raise CompanyManagementError("Hay varias membresías activas. Solicita una revisión de acceso.", 403)
 
     return {
         "companies": sorted(companies.values(), key=lambda item: (item["nombre"].casefold(), item["id"])),
@@ -233,6 +221,8 @@ def _call_manage_rpc(client, company_id: str, email: str, role_code: str, active
         }).execute()
     except Exception as exc:
         message = str(exc).casefold()
+        if "cuenta no disponible" in message or getattr(exc, "code", "") == "23505":
+            raise CompanyManagementError("La cuenta no está disponible para esta empresa.", 409) from exc
         if "bloquead" in message:
             raise CompanyManagementError("La cuenta destino está bloqueada; no se modificó la membresía.", 422) from exc
         if "permiso" in message or "permission" in message or "sesión autenticada" in message:

@@ -108,16 +108,9 @@ def list_projected_companies(user: dict[str, str]) -> list[dict]:
         for membership in memberships
         if isinstance(membership.get("empresas"), dict) and membership["empresas"].get("id")
     ]
-    if companies:
-        return companies
-
-    profiles = _data(client.table("perfiles").select("rol_global_id").eq("usuario_id", user["id"]).limit(1))
-    if not profiles or not profiles[0].get("rol_global_id"):
-        return []
-    roles = _data(client.table("roles").select("codigo").eq("id", profiles[0]["rol_global_id"]).limit(1))
-    if not roles or roles[0].get("codigo") != "superadmin_arex":
-        return []
-    return _data(client.table("empresas").select("id, nombre, nombre_comercial, pais").order("nombre"))
+    if len(companies) > 1:
+        raise ProjectedSettingsError("Hay varias membresías activas. Solicita una revisión de acceso.", 403)
+    return companies
 
 
 def _read_preferences(client, user_id: str, company_id: str) -> dict:

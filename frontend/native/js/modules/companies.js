@@ -1,7 +1,7 @@
 import { createGlobalDirectory } from './global-directory.js'
 import { button, element, feedback, field, selectInput, textInput } from '../core/dom.js'
 import { requestApi } from '../services/api-client.js'
-import { getActiveCompany, getCompanyContext, loadCompanyContext, setActiveCompany } from '../services/company-context.js'
+import { getActiveCompany, getCompanyContext, loadCompanyContext } from '../services/company-context.js'
 import { getActiveCompanyId } from '../services/active-company.js'
 
 const ROLE_OPTIONS = [
@@ -55,41 +55,9 @@ function activeMembers(current) {
   return response.summary
 }
 
-function renderCompaniesList(current, companies, activeCompany, globalAdmin) {
-  const section = element('section', 'company-panel')
-  const header = element('div', 'company-panel-header')
-  const title = element('div')
-  title.append(element('h2', '', globalAdmin ? 'Todas las empresas' : 'Mis empresas'),
-    element('p', '', globalAdmin ? 'Selecciona una empresa para gestionar sus membresías.' : 'Solo se muestran tus membresías activas.'))
-  header.append(title, element('span', 'company-panel-kicker', `${companies.length} ${companies.length === 1 ? 'empresa autorizada' : 'empresas autorizadas'}`))
-  section.append(header)
-  const list = element('div', 'company-membership-list')
-  for (const company of companies) {
-    const isActive = company.id === activeCompany?.id
-    const row = element('article', `company-membership${isActive ? ' company-membership--active' : ''}`)
-    const identity = element('div', 'company-membership-identity')
-    identity.append(element('strong', '', company.nombre_comercial || company.nombre), element('small', '', company.pais || ''))
-    const meta = element('div', 'company-membership-meta')
-    if (company.role_code !== 'superadmin_arex') {
-      meta.append(element('span', 'company-role-badge', 'Tu rol · ' + (company.role_name || company.role_code || 'Miembro')))
-    }
-    meta.append(element('span', 'company-status company-status--active', 'Activa'))
-    const action = button(
-      isActive ? 'Empresa activa' : 'Cambiar empresa',
-      `data-native-button${isActive ? ' data-native-button--outline' : ' company-button--primary'}`,
-      () => setActiveCompany(company.id),
-      { disabled: current.busy || isActive },
-    )
-    row.append(identity, meta, action)
-    list.append(row)
-  }
-  section.append(list)
-  return section
-}
-
 function renderSummary(current, activeCompany) {
   const section = element('section', 'company-summary-section')
-  section.append(element('h2', 'company-section-title', 'Resumen'))
+  section.append(element('h2', 'company-section-title', 'Mi empresa'))
   const summary = activeMembers(current)
   const values = summary ? [
     [summary.total_members, 'miembros registrados'],
@@ -99,7 +67,7 @@ function renderSummary(current, activeCompany) {
     [summary.analysts, 'analistas activos'],
   ] : null
   const cards = element('div', 'company-summary-grid')
-  cards.append(createSummaryCard('Empresa activa', activeCompany?.nombre_comercial || activeCompany?.nombre || 'Sin empresa seleccionada', activeCompany?.role_code === 'superadmin_arex' ? 'Acceso global' : activeCompany?.role_name || 'Contexto empresarial'))
+  cards.append(createSummaryCard('Empresa activa', activeCompany?.nombre_comercial || activeCompany?.nombre || 'Sin empresa seleccionada', activeCompany?.role_name || 'Contexto empresarial'))
   const labels = ['Total de miembros', 'Usuarios activos', 'Usuarios inactivos', 'Administradores', 'Analistas']
   labels.forEach((label, index) => {
     const [value, note] = values?.[index] ?? ['—', 'Visible para administradores']
@@ -346,8 +314,8 @@ function render(container) {
   const isGlobal = context.loaded && !context.error && context.globalRole?.codigo === 'superadmin_arex'
   container.append(
     element('p', 'page-eyebrow', 'AREX 2.0 · ADMINISTRACIÓN'),
-    element('h1', 'page-title', isGlobal ? 'Panel global de AREX' : 'Usuarios y empresas'),
-    element('p', 'page-intro', isGlobal ? 'Superadministrador AREX · El bloqueo de una cuenta afecta a todas las empresas.' : 'Consulta tus empresas y administra las membresías según tus permisos.'),
+    element('h1', 'page-title', isGlobal ? 'Panel global de AREX' : 'Usuarios de mi empresa'),
+    element('p', 'page-intro', isGlobal ? 'El directorio global permite consultar registros y bloquear cuentas. Los datos de empresa se limitan a tu propia membresía.' : 'Consulta tu empresa y administra las membresías según tus permisos.'),
   )
 
   if (!isGlobal) {
@@ -386,7 +354,6 @@ function render(container) {
     current.memberError = ''
     current.notice = ''
   }
-  container.append(renderCompaniesList(current, context.companies, activeCompany, isGlobal))
   container.append(renderSummary(current, activeCompany))
   if (activeCompany) container.append(renderManagement(current, activeCompany))
 }

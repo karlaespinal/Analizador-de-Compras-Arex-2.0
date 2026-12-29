@@ -12,7 +12,7 @@ export function createGlobalDirectory(token, confirmChange, refreshContext) {
   const panel = element('section', 'company-panel company-directory')
   const header = element('div', 'company-panel-header')
   const title = element('div')
-  title.append(element('h2', '', 'Usuarios de AREX'), element('p', '', 'Todas las cuentas, incluidas las que aún no tienen empresa. Registros más recientes primero.'))
+  title.append(element('h2', '', 'Usuarios de AREX'), element('p', '', 'Registros más recientes primero. El bloqueo afecta al acceso a AREX.'))
   const refresh = button('Actualizar', 'company-table-action', () => {
     void refreshContext()
     void load()
@@ -21,7 +21,7 @@ export function createGlobalDirectory(token, confirmChange, refreshContext) {
   const status = element('div')
   status.setAttribute('aria-live', 'polite')
   const tools = element('div', 'company-member-tools')
-  const search = textInput({ name: 'global-search', type: 'search', placeholder: 'Nombre, correo, empresa o rol', maxLength: 120 })
+  const search = textInput({ name: 'global-search', type: 'search', placeholder: 'Nombre o correo', maxLength: 120 })
   search.setAttribute('aria-label', 'Buscar en todos los usuarios de AREX')
   tools.append(search)
   const region = element('div')
@@ -33,14 +33,14 @@ export function createGlobalDirectory(token, confirmChange, refreshContext) {
 
   function draw() {
     const query = search.value.trim().toLocaleLowerCase()
-    const rows = users.filter(user => [user.name, user.email, ...user.memberships.flatMap(m => [m.company, m.role])]
+    const rows = users.filter(user => [user.name, user.email]
       .some(value => String(value ?? '').toLocaleLowerCase().includes(query)))
     const pages = Math.max(1, Math.ceil(rows.length / pageSize))
     page = Math.min(page, pages - 1)
     const wrap = element('div', 'company-table-wrap')
     const table = element('table', 'company-members-table')
     const head = table.createTHead().insertRow()
-    for (const label of ['Usuario', 'Empresa y rol', 'Registro', 'Último acceso', 'Estado', 'Acción']) {
+    for (const label of ['Usuario', 'Registro', 'Último acceso', 'Estado', 'Acción']) {
       const th = element('th', '', label)
       th.scope = 'col'
       head.append(th)
@@ -50,12 +50,6 @@ export function createGlobalDirectory(token, confirmChange, refreshContext) {
       const row = body.insertRow()
       const identity = row.insertCell()
       identity.append(element('strong', '', user.name || 'Sin nombre'), element('div', '', user.email || 'Sin correo'))
-      const roles = row.insertCell()
-      if (user.is_owner) roles.append(element('span', 'company-role-badge', 'Superadministrador AREX'))
-      for (const m of user.memberships) {
-        roles.append(element('div', '', m.company + ' · ' + m.role + (m.active ? '' : ' (inactiva)')))
-      }
-      if (!roles.childElementCount) roles.textContent = 'Sin empresa'
       row.insertCell().textContent = dateLabel(user.registered_at)
       row.insertCell().textContent = user.last_sign_in_at ? dateLabel(user.last_sign_in_at) : 'Sin accesos'
       const label = user.blocked ? 'Bloqueada' : user.confirmed ? 'Confirmada' : 'Sin confirmar'
@@ -102,7 +96,7 @@ export function createGlobalDirectory(token, confirmChange, refreshContext) {
     if (busy || disposed || user.is_owner) return
     const action = user.blocked ? 'Desbloquear' : 'Bloquear'
     const approved = await confirmChange(action + ' cuenta', '¿' + action + ' a ' +
-      (user.email || user.name || user.id) + '? Este cambio afecta a todas sus empresas.', action)
+      (user.email || user.name || user.id) + '? Este cambio afecta al acceso a AREX.', action)
     if (!approved || disposed || busy || !users.includes(user)) return
     busy = refresh.disabled = true
     draw()
