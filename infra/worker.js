@@ -8,6 +8,20 @@ const INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000
 const HEALTH_TIMEOUT_MS = 60000
 const HEALTH_POLL_MS = 500
 
+function errorSummary(error) {
+  const name = typeof error?.name === 'string' ? error.name : 'Error'
+  const message = typeof error?.message === 'string' ? error.message : String(error)
+  return { name: name.slice(0, 80), message: message.slice(0, 500) }
+}
+
+function logRolloutFailure(stage, error, rollbackError = null) {
+  console.error('AREX container image rollout failed', {
+    stage,
+    error: errorSummary(error),
+    ...(rollbackError ? { rollback_error: errorSummary(rollbackError) } : {}),
+  })
+}
+
 export class ArexContainer extends DurableObject {
   get runtime() { return this.ctx.container }
 
@@ -24,7 +38,7 @@ export class ArexContainer extends DurableObject {
       this.activePort = await this.waitForHealth(port)
       this.activeImage = image
       this.failedImage = null
-      if (rollout) await this.ctx.storage.delete(IMAGE_ROLLOUT_KEY)
+      if (rollout) await this.clearRolloutState()
       return this.activePort
     }
 
@@ -45,11 +59,14 @@ export class ArexContainer extends DurableObject {
         this.activeImage = runningImage
         return this.activePort
       }
-      if (container.running) await this.stopForImageChange(container)
-      this.activePort = null
-      this.activeImage = null
-      if (!rollout.fallbackImage) throw new Error('No previous container image is available')
-      return this.startImage(container, port, rollout.fallbackImage)
+      if (rollout.fallbackImage) {
+        if (container.running) await this.stopForImageChange(container)
+        this.activePort = null
+        this.activeImage = null
+        return this.startImage(container, port, rollout.fallbackImage)
+      }
+      await this.clearRolloutState()
+      this.failedImage = null
     }
 
     const previousImage = runningImage && runningImage !== image ? runningImage : null
@@ -68,14 +85,35 @@ export class ArexContainer extends DurableObject {
       return await this.startImage(container, port, image)
     } catch (error) {
       this.failedImage = image
-      await this.ctx.storage.put(IMAGE_ROLLOUT_KEY, { image, fallbackImage: previousImage })
-      if (container.running) await container.destroy('AREX image failed its health check')
+      try {
+        await this.ctx.storage.put(IMAGE_ROLLOUT_KEY, { image, fallbackImage: previousImage })
+      } catch (storageError) {
+        logRolloutFailure('persist_failure_state', storageError)
+      }
+      if (container.running) {
+        try {
+          await container.destroy('AREX image failed its health check')
+        } catch (cleanupError) {
+          logRolloutFailure('cleanup_failed_image', cleanupError)
+        }
+      }
       this.activePort = null
       this.activeImage = null
-      if (!previousImage) throw error
+      if (!previousImage) {
+        logRolloutFailure('desired_image_start', error)
+        throw error
+      }
       try {
         return await this.startImage(container, port, previousImage)
-      } catch {
+      } catch (rollbackError) {
+        logRolloutFailure('rollback_start', error, rollbackError)
+        if (container.running) {
+          try {
+            await container.destroy('AREX rollback image failed its health check')
+          } catch (cleanupError) {
+            logRolloutFailure('cleanup_failed_rollback', cleanupError)
+          }
+        }
         throw error
       }
     }
@@ -93,9 +131,17 @@ export class ArexContainer extends DurableObject {
     this.activeImage = image
     if (image === container.images.arex) {
       this.failedImage = null
-      await this.ctx.storage.delete(IMAGE_ROLLOUT_KEY)
+      await this.clearRolloutState()
     }
     return this.activePort
+  }
+
+  async clearRolloutState() {
+    try {
+      await this.ctx.storage.delete(IMAGE_ROLLOUT_KEY)
+    } catch (error) {
+      logRolloutFailure('clear_failure_state', error)
+    }
   }
 
   async stopForImageChange(container) {

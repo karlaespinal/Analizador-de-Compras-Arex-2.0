@@ -65,7 +65,8 @@ function makeContainer({ desired = 'image-v1', running = false, current = desire
       const { image } = options
       state.starts.push(image)
       state.startOptions.push(options)
-      if (failStart(image)) throw new Error('simulated image startup error')
+      const failure = failStart(image)
+      if (failure) throw failure instanceof Error ? failure : new Error('simulated image startup error')
       state.current = image
       state.running = true
     },
@@ -266,14 +267,86 @@ test('an unhealthy new image rolls back once and persists the failed image marke
   assert.deepEqual(container.state.starts, ['image-v2', 'image-v1', 'image-v3', 'image-v2', 'image-v3'])
 })
 
-test('a failed initial image start is not retried repeatedly without a fallback', async () => {
+test('a failed cold start retries the deployed image after a persisted no-fallback failure', async () => {
   const storage = makeStorage()
-  const container = makeContainer({ desired: 'image-v1', failStart: () => true })
-  const instance = makeInstance(container, storage)
+  let shouldFail = true
+  const container = makeContainer({ desired: 'image-v1', failStart: () => shouldFail })
+  const firstInstance = makeInstance(container, storage)
 
-  await assert.rejects(instance.fetch(request()), /simulated image startup error/)
-  await assert.rejects(instance.fetch(request()), /No previous container image is available/)
+  await assert.rejects(firstInstance.fetch(request()), /simulated image startup error/)
+  assert.deepEqual(storage.values.get('arex-container-image-rollout'), {
+    image: 'image-v1',
+    fallbackImage: null,
+  })
+
+  shouldFail = false
+  const recovered = await makeInstance(container, storage).fetch(request('/after-recovery'))
+  assert.equal(recovered.status, 200)
+  assert.equal(await recovered.text(), 'image-v1')
+  assert.deepEqual(container.state.starts, ['image-v1', 'image-v1'])
+  assert.equal(storage.values.size, 0)
+})
+
+test('a legacy no-fallback failure marker does not block a corrected cold start', async () => {
+  const storage = makeStorage(new Map([
+    ['arex-container-image-rollout', { image: 'image-v1', fallbackImage: null }],
+  ]))
+  const container = makeContainer({ desired: 'image-v1' })
+
+  const response = await makeInstance(container, storage).fetch(request('/corrected-deployment'))
+  assert.equal(response.status, 200)
   assert.deepEqual(container.state.starts, ['image-v1'])
+  assert.equal(storage.values.size, 0)
+})
+
+test('a failed rollback preserves the original desired-image error', async () => {
+  const storage = makeStorage()
+  const container = makeContainer({
+    desired: 'image-v2',
+    running: true,
+    current: 'image-v1',
+    failStart: image => image === 'image-v2'
+      ? new Error('desired image initialization failed')
+      : new Error('fallback image initialization failed'),
+  })
+  const logged = []
+  const originalConsoleError = console.error
+  console.error = (...args) => logged.push(args)
+  try {
+    await assert.rejects(
+      makeInstance(container, storage).fetch(request()),
+      error => error.message === 'desired image initialization failed',
+    )
+  } finally {
+    console.error = originalConsoleError
+  }
+
+  assert.deepEqual(container.state.starts, ['image-v2', 'image-v1'])
+  const rollbackLog = logged.find(([, details]) => details?.stage === 'rollback_start')
+  assert.equal(rollbackLog[1].error.message, 'desired image initialization failed')
+  assert.equal(rollbackLog[1].rollback_error.message, 'fallback image initialization failed')
+})
+
+test('failure-state persistence cannot replace the original image-start error', async () => {
+  const storage = makeStorage()
+  storage.put = async () => { throw new Error('durable storage unavailable') }
+  const container = makeContainer({
+    desired: 'image-v1',
+    failStart: () => new Error('original image initialization failed'),
+  })
+  const logged = []
+  const originalConsoleError = console.error
+  console.error = (...args) => logged.push(args)
+  try {
+    await assert.rejects(
+      makeInstance(container, storage).fetch(request()),
+      error => error.message === 'original image initialization failed',
+    )
+  } finally {
+    console.error = originalConsoleError
+  }
+
+  assert.ok(logged.some(([, details]) => details?.stage === 'persist_failure_state'))
 })
 
 test('Worker starts with public Supabase settings and excludes global provider keys', async () => {
