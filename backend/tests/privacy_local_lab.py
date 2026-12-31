@@ -175,7 +175,7 @@ def lab(*, partial=False, reconcile=False, stage_d=False, f4=False, f5=False):
                 with storage.transaction(uid, None) as (runtime, _):
                     runtime.execute("select 1 from arex_agent.published_models limit 0")
             except storage.StorageError as exc:
-                assert exc.status_code == 503 and "migraciones" in exc.detail
+                assert exc.status_code == 503 and "soporte" in exc.detail
             else:
                 raise AssertionError("Se esperaba que el registro aún no estuviera instalado")
             with storage.transaction(uid, None) as (runtime, _):
@@ -277,10 +277,12 @@ def lab(*, partial=False, reconcile=False, stage_d=False, f4=False, f5=False):
         projects = "/api/v1/consolidation/projects"
         assert client.get(projects, headers=switched).status_code == 403
         assert client.get(projects, headers=reader).status_code == 403
+        # Una sola empresa activa por cuenta. Trasladar únicamente al lector del laboratorio.
+        db.execute("update public.empresa_usuarios set activo=false where usuario_id=%s", (uid2,))
         db.execute("insert into public.empresa_usuarios (empresa_id,usuario_id,rol_id) "
                    "select %s,%s,id from public.roles where codigo='usuario_estandar'", (first, uid2))
-        db.execute("insert into public.empresa_usuarios (empresa_id,usuario_id,rol_id) "
-                   "select %s,%s,id from public.roles where codigo='admin_empresa'", (second, uid))
+        assert client.get("/api/v1/space", headers=owner).status_code == 200
+        assert client.get("/api/v1/space", headers=switched).status_code == 403
         assert client.get(projects, headers=reader).status_code == 200
         denied = client.post(projects, headers=reader, json={"name": "Sin permiso"})
         assert denied.status_code == 403 and "X-AREX-Privacy" not in denied.headers
@@ -288,7 +290,7 @@ def lab(*, partial=False, reconcile=False, stage_d=False, f4=False, f5=False):
         assert created.status_code == 201, created.status_code
         path = projects + "/" + created.json()["project_id"]
         assert client.get(path, headers=owner).status_code == 200
-        assert client.get(path, headers=switched).status_code == 404
+        assert client.get(path, headers=switched).status_code == 403
         assert client.get(path, headers=reader).status_code == 404
         assert client.post(path + "/save", headers=reader).status_code == 403
         assert client.get(path, headers=owner).status_code == 200
@@ -310,7 +312,9 @@ def lab(*, partial=False, reconcile=False, stage_d=False, f4=False, f5=False):
 
         # Ejecutar también la regresión optativa PostgreSQL con dos empresas sintéticas.
         import sys
-        env = dict(os.environ, AREX_CONSOLIDATION_INTEGRATION_TESTS="1",
+        db.execute("update auth.users set banned_until=null where id=%s", (uid2,))
+        db.execute("update public.empresa_usuarios set activo=true where usuario_id=%s and empresa_id=%s", (uid2, second))
+        env = dict(os.environ, AREX_CONSOLIDATION_TEST_OTHER_OWNER_ID=uid2, AREX_CONSOLIDATION_INTEGRATION_TESTS="1",
                    AREX_CONSOLIDATION_TEST_OWNER_ID=uid,
                    AREX_CONSOLIDATION_TEST_COMPANY_ID=companies[0]["id"],
                    AREX_CONSOLIDATION_TEST_OTHER_COMPANY_ID=others[0]["id"],

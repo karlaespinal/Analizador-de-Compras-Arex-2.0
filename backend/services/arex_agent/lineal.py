@@ -36,6 +36,8 @@ def source_ref(ctx, result):
 def read(ctx, result):
     key, version = source_ref(ctx, result)
     with access_data_session(key, ctx.owner, company_id=ctx.company) as session:
+        from .context import verify_origin
+        verify_origin(session,ctx.owner,ctx.company)
         if session.projected_id or session.edit_version != version:
             raise ValueError("Selecciona una fuente vigente de Datos Lineal, sin publicaciones.")
         return public_frame(session.dataframe), session.filename

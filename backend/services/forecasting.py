@@ -15,6 +15,7 @@ from core import forecasting as motor
 from core.carga import columnas_pronostico, detectar_mapeo
 
 MAX_FORECAST_CACHE_ENTRIES = 128
+MIN_RELIABLE_VALIDATIONS = 3
 _forecast_cache: OrderedDict[tuple, dict] = OrderedDict()
 _forecast_cache_lock = RLock()
 
@@ -22,10 +23,14 @@ _METHODS = {
     "sma": motor.MEDIA_MOVIL_SIMPLE,
     "wma": motor.MEDIA_MOVIL_PONDERADA,
     "ses": motor.SUAVIZAMIENTO_EXPONENCIAL,
+    "mean": motor.PROMEDIO_HISTORICO,
+    "naive": motor.NAIVE,
+    "seasonal_naive": motor.SEASONAL_NAIVE,
     "holt": motor.HOLT,
     "holt_winters": motor.HOLT_WINTERS,
     "croston": motor.CROSTON,
     "sba": motor.SBA,
+    "tsb": motor.TSB,
 }
 _METHOD_IDS = {value: key for key, value in _METHODS.items()}
 _LEVEL_COLUMNS = {"familia": "grupo", "marca": "marca"}
@@ -206,18 +211,154 @@ def _make_interpretation(
     first_forecast: float | None,
     warnings: list[str],
     automatic_reason: str | None,
+    forecast_values: list[float] | None = None,
+    reliability: dict | None = None,
+    outlier_periods: list[dict] | None = None,
+    projected_trend: str | None = None,
+    fallback: bool = False,
 ) -> str:
     behavior = stats.get("comportamiento", "Datos insuficientes").lower()
-    parts = [f"El análisis de {label} identifica {behavior} en {periods} periodos observados."]
+    parts = [
+        f"El análisis de {label} identifica {behavior} en {periods} periodos observados; "
+        f"la tendencia histórica es {stats.get('direccion', 'no disponible').lower()}."
+    ]
     if method and first_forecast is not None:
         parts.append(f"El pronóstico del siguiente periodo es {first_forecast:.2f} unidades con {method}.")
     if automatic_method:
-        parts.append(f"La comparación temporal seleccionó {automatic_method} por menor error {stats.get('selection_criterion', 'WAPE')}.")
+        parts.append(f"La comparación temporal seleccionó {automatic_method} con {stats.get('selection_criterion', 'validación de uno a tres horizontes')}.")
     elif method:
-        parts.append(automatic_reason or "No se declara un método ganador: hacen falta al menos dos modelos con validación temporal suficiente.")
+        parts.append(
+            f"Se utilizó {method} como respaldo porque {automatic_reason.lower()}"
+            if fallback and automatic_reason else
+            automatic_reason or "No se declara un método ganador: hacen falta al menos dos modelos con validación temporal suficiente."
+        )
+    if forecast_values:
+        if projected_trend:
+            parts.append(f"La tendencia proyectada es {projected_trend.lower()}.")
+        if len(forecast_values) > 1 and np.allclose(forecast_values, forecast_values[0]):
+            parts.append(
+                "El vector futuro es constante según la regla del modelo seleccionado; "
+                "no se añadieron variaciones artificiales."
+            )
+    if outlier_periods:
+        periods_text = ", ".join(str(item["period"]) for item in outlier_periods)
+        parts.append(f"Se marcaron posibles valores atípicos en {periods_text}; se conservaron en el histórico.")
+    if reliability:
+        parts.append(f"Confiabilidad {reliability['level'].lower()}: {reliability['reason']}")
     if warnings:
         parts.append("La interpretación considera las advertencias de integridad mostradas en el análisis.")
     return " ".join(parts)
+
+
+def _projected_direction(values: list[float]) -> str:
+    if len(values) < 2:
+        return "Datos insuficientes"
+    inicio, final = float(values[0]), float(values[-1])
+    escala = max(abs(inicio), float(np.mean(np.abs(values))), 1.0)
+    cambio = (final - inicio) / escala
+    if abs(cambio) < 0.05:
+        return "Estable"
+    return "Crecimiento" if cambio > 0 else "Disminución"
+
+
+def _prediction_bounds(value: float, residuals: list[float] | None, coverage: float) -> tuple[float | None, float | None]:
+    if not residuals:
+        return None, None
+    absolute_errors = np.sort(np.abs(np.asarray(residuals, dtype="float64")))
+    rank = int(np.ceil((len(absolute_errors) + 1) * coverage))
+    if rank > len(absolute_errors):
+        return None, None
+    width = float(absolute_errors[rank - 1])
+    return max(0.0, value - width), value + width
+
+
+def _cumulative_residuals(evaluation: dict | None, horizon: int) -> list[float]:
+    if not evaluation or not evaluation.get("disponible"):
+        return []
+    residuals_by_horizon = {}
+    for step in range(1, horizon + 1):
+        metrics = evaluation.get("horizon_metrics", {}).get(str(step))
+        if not metrics or len(metrics.get("origenes", [])) != len(metrics.get("residuales", [])):
+            return []
+        residuals_by_horizon[step] = dict(zip(metrics["origenes"], metrics["residuales"]))
+    common_origins = set.intersection(*(set(values) for values in residuals_by_horizon.values()))
+    return [
+        float(sum(residuals_by_horizon[step][origin] for step in range(1, horizon + 1)))
+        for origin in sorted(common_origins)
+    ]
+
+
+def _public_method_evaluation(item: dict) -> dict:
+    result = {
+        key: item.get(key)
+        for key in (
+            "metodo", "disponible", "validaciones", "mae", "rmse", "wape", "mase", "bias",
+            "error_std", "ranking_score", "motivo",
+        )
+    }
+    result["horizon_metrics"] = {
+        horizon: {key: value for key, value in metrics.items() if key != "residuales"}
+        for horizon, metrics in item.get("horizon_metrics", {}).items()
+    }
+    result["method_id"] = _METHOD_IDS[item["metodo"]]
+    return result
+
+
+def _assess_reliability(observation_count: int, evaluation: dict | None, statistics: dict, complete: bool) -> dict:
+    wape = evaluation.get("wape") if evaluation else None
+    bias = evaluation.get("bias") if evaluation else None
+    coefficient = statistics.get("coeficiente_variacion")
+    error_std = evaluation.get("error_std") if evaluation else None
+    mean = statistics.get("promedio_mensual")
+    relative_error_std = error_std / max(abs(mean), 1.0) if error_std is not None and mean is not None else None
+    outliers = statistics.get("indices_atipicos", [])
+    checks = {
+        "historico_completo": complete,
+        "periodos_observados": observation_count,
+        "validaciones_temporales": evaluation.get("validaciones", 0) if evaluation else 0,
+        "wape": wape,
+        "forecast_bias": bias,
+        "coeficiente_variacion": coefficient,
+        "desviacion_relativa_error": relative_error_std,
+        "atipicos_detectados": len(outliers),
+    }
+    if not complete or observation_count < 8 or not evaluation or evaluation.get("validaciones", 0) < MIN_RELIABLE_VALIDATIONS:
+        level = "Insuficiente"
+        reason = "faltan periodos completos o al menos tres orígenes válidos de backtesting de tres pasos."
+    elif (
+        observation_count >= 24 and evaluation.get("validaciones", 0) >= 8
+        and wape is not None and wape <= 20
+        and bias is not None and abs(bias) <= 10
+        and coefficient is not None and coefficient <= 0.5
+        and relative_error_std is not None and relative_error_std <= 0.25
+        and not outliers
+    ):
+        level = "Alta"
+        reason = "hay al menos dos ciclos anuales y el error, sesgo, variabilidad y estabilidad cumplen los umbrales documentados."
+    elif (
+        observation_count >= 12 and evaluation.get("validaciones", 0) >= 3
+        and wape is not None and wape <= 50
+        and bias is not None and abs(bias) <= 25
+        and coefficient is not None and coefficient <= 1.5
+        and relative_error_std is not None and relative_error_std <= 1.0
+        and not outliers
+    ):
+        level = "Media"
+        reason = "hay un ciclo anual completo y los errores, el sesgo y la volatilidad se mantienen dentro de umbrales moderados."
+    else:
+        level = "Baja"
+        reason = "el error, el sesgo, la volatilidad, los atípicos o la cantidad de historial impiden respaldar una confianza mayor."
+    return {
+        "level": level,
+        "reason": reason,
+        "criteria": {
+            "alta": "≥24 periodos, ≥8 validaciones, WAPE ≤20%, |Bias| ≤10%, CV ≤0,5, error relativo ≤0,25 y sin atípicos.",
+            "media": "≥12 periodos, ≥3 validaciones, WAPE ≤50%, |Bias| ≤25%, CV ≤1,5, error relativo ≤1 y sin atípicos.",
+            "insuficiente": "Histórico incompleto, menos de 8 periodos o menos de 3 orígenes temporales válidos.",
+            "baja": "Cualquier caso que no cumpla los umbrales de confianza media o alta.",
+        },
+        "metrics": checks,
+    }
 
 
 def analizar_pronostico(request: ForecastAnalysisRequest, owner_id: str) -> dict:
@@ -290,10 +431,15 @@ def _analizar_pronostico(request: ForecastAnalysisRequest, owner_id: str, sessio
     }
     if complete:
         stats.update(motor.resumir_estadisticas(observed_values))
+        for index in stats.get("indices_atipicos", []):
+            if 0 <= index < len(labels):
+                warnings.append(
+                    f"Posible valor atípico en {labels[index]} ({_number(raw_values[index])} unidades); se conservó sin modificar."
+                )
     comparison = motor.comparar_modelos(observed_values, ventana=request.window) if complete else {
         "resultados": [
-            {"metodo": method, "disponible": False, "validaciones": 0, "mae": None, "wape": None,
-             "bias": None, "error_std": None, "motivo": "Hay periodos incompletos, valores inválidos o ventas negativas."}
+            {"metodo": method, "disponible": False, "validaciones": 0, "mae": None, "rmse": None,
+             "wape": None, "mase": None, "bias": None, "error_std": None, "motivo": "Hay periodos incompletos, valores inválidos o ventas negativas."}
             for method in motor.TODOS_METODOS_FORECAST
         ],
         "mejor_metodo": None,
@@ -301,6 +447,7 @@ def _analizar_pronostico(request: ForecastAnalysisRequest, owner_id: str, sessio
         "motivo": "No se puede comparar mientras haya periodos incompletos, valores inválidos o ventas negativas.",
     }
     automatic_method = comparison["mejor_metodo"]
+    fallback = request.method == "auto" and automatic_method is None
     selected_method = _METHODS.get(request.method) if request.method != "auto" else (automatic_method or motor.MEDIA_MOVIL_SIMPLE)
     forecast_result = None
     forecast_error = None
@@ -323,7 +470,17 @@ def _analizar_pronostico(request: ForecastAnalysisRequest, owner_id: str, sessio
         (item for item in comparison["resultados"] if item["metodo"] == selected_method), None,
     )
     evaluations = comparison["resultados"]
-    uncertainty = selected_evaluation.get("error_std") if selected_evaluation and selected_evaluation.get("disponible") else None
+    reliability = _assess_reliability(
+        len(observed_values),
+        selected_evaluation if selected_evaluation and selected_evaluation.get("disponible") else None,
+        stats,
+        complete,
+    )
+    projected_trend = _projected_direction([float(value) for value in predictions]) if predictions else "Datos insuficientes"
+    outlier_periods = [
+        {"period": labels[index], "value": _number(raw_values[index])}
+        for index in stats.get("indices_atipicos", []) if 0 <= index < len(labels)
+    ]
     backtest_by_index = {
         item["indice"]: item for item in selected_evaluation.get("backtest", [])
     } if selected_evaluation else {}
@@ -345,33 +502,117 @@ def _analizar_pronostico(request: ForecastAnalysisRequest, owner_id: str, sessio
         future_labels = [f"Periodo +{step}" for step in (1, 2, 3)]
     forecast = []
     for index, value in enumerate(predictions):
-        spread = float(uncertainty) * np.sqrt(index + 1) if uncertainty is not None else None
+        horizon_evaluation = (
+            selected_evaluation.get("horizon_metrics", {}).get(str(index + 1), {})
+            if selected_evaluation and selected_evaluation.get("disponible") else {}
+        )
+        lower_80, upper_80 = _prediction_bounds(value, horizon_evaluation.get("residuales"), 0.80)
+        lower_95, upper_95 = _prediction_bounds(value, horizon_evaluation.get("residuales"), 0.95)
         forecast.append({
             "period": future_labels[index],
             "value": _number(value),
-            "lower": _number(max(0.0, value - 1.96 * spread)) if spread is not None else None,
-            "upper": _number(value + 1.96 * spread) if spread is not None else None,
+            "lower": _number(lower_80),
+            "upper": _number(upper_80),
+            "lower_80": _number(lower_80),
+            "upper_80": _number(upper_80),
+            "lower_95": _number(lower_95),
+            "upper_95": _number(upper_95),
             "type": "estimado",
             "difference": None,
         })
     forecast = forecast[:request.horizon]
+    cumulative_history = []
+    cumulative_observed = 0.0
+    for point in history:
+        if point["value"] is None:
+            cumulative_observed = None
+        elif cumulative_observed is not None:
+            cumulative_observed += float(point["value"])
+        cumulative_history.append({
+            **point,
+            "value": _number(cumulative_observed),
+            "forecast": None,
+            "difference": None,
+        })
+    cumulative_forecast = []
+    for index in range(len(forecast)):
+        cumulative_value = sum(float(forecast[step]["value"]) for step in range(index + 1))
+        residuals = _cumulative_residuals(selected_evaluation, index + 1)
+        lower_80, upper_80 = _prediction_bounds(cumulative_value, residuals, 0.80)
+        lower_95, upper_95 = _prediction_bounds(cumulative_value, residuals, 0.95)
+        cumulative_forecast.append({
+            "period": future_labels[index],
+            "value": _number(cumulative_value),
+            "lower": _number(lower_80),
+            "upper": _number(upper_80),
+            "lower_80": _number(lower_80),
+            "upper_80": _number(upper_80),
+            "lower_95": _number(lower_95),
+            "upper_95": _number(upper_95),
+            "type": "estimado_acumulado",
+        })
+    model_forecasts = []
+    if complete:
+        for evaluation in evaluations:
+            if not evaluation.get("disponible"):
+                continue
+            method = evaluation["metodo"]
+            try:
+                model_predictions = motor.calcular_pronostico(
+                    observed_values, method, horizonte=request.horizon, ventana=request.window,
+                )["predicciones"]
+            except (ValueError, ImportError):
+                continue
+            model_forecasts.append({
+                "method_id": _METHOD_IDS[method],
+                "method": method,
+                "values": [_number(value) for value in model_predictions],
+            })
     average = stats["promedio_mensual"]
     next_value = predictions[0] if predictions else None
     variance = ((next_value - average) / abs(average) * 100) if next_value is not None and average not in (None, 0) else None
+    available_predictions = [float(point["value"]) for point in forecast]
+    forecast_bias = selected_evaluation.get("bias") if selected_evaluation and selected_evaluation.get("disponible") else None
+    risk_underestimation = "Probable" if forecast_bias is not None and forecast_bias < -10 else (
+        "No destacado" if forecast_bias is not None else "No evaluable"
+    )
+    risk_overestimation = "Probable" if forecast_bias is not None and forecast_bias > 10 else (
+        "No destacado" if forecast_bias is not None else "No evaluable"
+    )
     kpis = {
         "ventas_12_periodos": _number(sum(observed_values[-12:])) if complete and len(observed_values) >= 12 else None,
         "promedio_mensual": _number(average),
+        "mediana_mensual": _number(stats.get("mediana_mensual")),
         "mayor_venta": _number(max(observed_values)) if complete else None,
         "menor_venta": _number(min(observed_values)) if complete else None,
-        "pronostico_proximo_mes": _number(predictions[0]) if len(predictions) > 0 else None,
-        "demanda_60_dias": _number(sum(predictions[:2])) if len(predictions) >= 2 else None,
-        "demanda_90_dias": _number(sum(predictions[:3])) if len(predictions) >= 3 else None,
+        "promedio_ultimos_3": _number(stats.get("promedio_ultimos_3")),
+        "promedio_ultimos_6": _number(stats.get("promedio_ultimos_6")),
+        "meses_sin_ventas": stats.get("meses_sin_ventas"),
+        "pronostico_proximo_mes": _number(available_predictions[0]) if len(available_predictions) > 0 else None,
+        "pronostico_segundo_mes": _number(available_predictions[1]) if len(available_predictions) >= 2 else None,
+        "pronostico_tercer_mes": _number(available_predictions[2]) if len(available_predictions) >= 3 else None,
+        "demanda_30_dias": _number(available_predictions[0]) if len(available_predictions) >= 1 else None,
+        "demanda_60_dias": _number(sum(available_predictions[:2])) if len(available_predictions) >= 2 else None,
+        "demanda_90_dias": _number(sum(available_predictions[:3])) if len(available_predictions) >= 3 else None,
         "variacion_pronostico": _number(variance),
         "tendencia_general": stats.get("direccion") if len(observed_values) >= 2 else "Datos insuficientes",
+        "tendencia_proyectada": projected_trend,
         "variacion_ultimo_periodo": _number(stats.get("variacion_ultimo_periodo")),
+        "variacion_ultimos_3_vs_anteriores": _number(stats.get("variacion_ultimos_3_vs_anteriores")),
+        "desviacion_estandar": _number(stats.get("desviacion_estandar")),
+        "coeficiente_variacion": _number(stats.get("coeficiente_variacion")),
         "mae_validacion": _number(selected_evaluation.get("mae")) if selected_evaluation and selected_evaluation.get("disponible") else None,
+        "rmse_validacion": _number(selected_evaluation.get("rmse")) if selected_evaluation and selected_evaluation.get("disponible") else None,
         "precision_wape": _number(selected_evaluation.get("wape")) if selected_evaluation and selected_evaluation.get("disponible") else None,
+        "mase_validacion": _number(selected_evaluation.get("mase")) if selected_evaluation and selected_evaluation.get("disponible") else None,
         "forecast_bias": _number(selected_evaluation.get("bias")) if selected_evaluation and selected_evaluation.get("disponible") else None,
+        "periodos_validacion": selected_evaluation.get("validaciones") if selected_evaluation and selected_evaluation.get("disponible") else None,
+        "modelo_seleccionado": selected_method,
+        "nivel_confiabilidad": reliability["level"],
+        "clasificacion_demanda": stats.get("comportamiento"),
+        "cantidad_atipicos": len(outlier_periods),
+        "riesgo_subestimacion": risk_underestimation,
+        "riesgo_sobreestimacion": risk_overestimation,
     }
     display_selection = request.selection.strip()
     if request.level == "codigo" and mapping.get("descripcion"):
@@ -384,6 +625,34 @@ def _analizar_pronostico(request: ForecastAnalysisRequest, owner_id: str, sessio
     }
     if "ponderaciones" in model_parameters:
         model_parameters["ponderaciones_porcentaje"] = [round(weight * 100, 1) for weight in model_parameters["ponderaciones"]]
+    fallback_reason = comparison.get("motivo") if fallback else None
+    diagnostic = {
+        "model": selected_method,
+        "selection": "respaldo explícito: no hubo comparación válida" if fallback else (
+            "selección automática por backtesting temporal" if request.method == "auto" else "selección manual"
+        ),
+        "selection_reason": fallback_reason or comparison.get("motivo") or (
+            f"{automatic_method} obtuvo el mejor ranking conjunto de MAE, RMSE, WAPE, MASE, sesgo y estabilidad."
+            if automatic_method else f"El método {selected_method} fue seleccionado manualmente."
+        ),
+        "demand_classification": stats.get("comportamiento"),
+        "historical_trend": stats.get("direccion"),
+        "projected_trend": projected_trend,
+        "recent_change_percent": _number(stats.get("variacion_ultimos_3_vs_anteriores")),
+        "outliers": outlier_periods,
+        "reliability": reliability,
+        "underestimation_risk": risk_underestimation,
+        "overestimation_risk": risk_overestimation,
+        "limitations": [
+            "Las ventas mensuales no prueban demanda perdida durante agotamientos de inventario; no hay una serie de disponibilidad mapeada."
+            if not uses_calendar or not mapping.get("fecha_venta") else
+            "Las fechas de venta no incluyen inventario disponible ni periodos de agotamiento."
+        ],
+        "constant_forecast_explanation": (
+            "El modelo produce una estimación constante por su formulación de nivel; no se añadieron variaciones artificiales."
+            if len(predictions) > 1 and np.allclose(predictions, predictions[0]) else None
+        ),
+    }
     result = {
         "dataset_id": request.dataset_id,
         "source": filename,
@@ -393,12 +662,14 @@ def _analizar_pronostico(request: ForecastAnalysisRequest, owner_id: str, sessio
         "history_source": "fechas de venta" if uses_calendar else "columnas M históricas",
         "history": history,
         "forecast": forecast,
+        "cumulative_history": cumulative_history,
+        "cumulative_forecast": cumulative_forecast,
+        "model_forecasts": model_forecasts,
         "kpis": kpis,
         "statistics": stats,
-        "methods": [{
-            key: item[key]
-            for key in ("metodo", "disponible", "validaciones", "mae", "wape", "bias", "error_std", "motivo")
-        } | {"method_id": _METHOD_IDS[item["metodo"]]} for item in evaluations],
+        "diagnostic": diagnostic,
+        "reliability": reliability,
+        "methods": [_public_method_evaluation(item) for item in evaluations],
         "automatic_method": _METHOD_IDS.get(automatic_method),
         "automatic_method_label": automatic_method,
         "selected_method": model_id,
@@ -406,6 +677,8 @@ def _analizar_pronostico(request: ForecastAnalysisRequest, owner_id: str, sessio
         "model_parameters": model_parameters,
         "selection_criterion": comparison["criterio"],
         "automatic_reason": comparison.get("motivo"),
+        "fallback_used": fallback,
+        "fallback_reason": fallback_reason,
         "window": request.window,
         "horizon": request.horizon,
         "forecast_error": forecast_error,
@@ -418,6 +691,11 @@ def _analizar_pronostico(request: ForecastAnalysisRequest, owner_id: str, sessio
             float(predictions[0]) if predictions else None,
             warnings,
             comparison.get("motivo"),
+            [float(value) for value in predictions],
+            reliability,
+            outlier_periods,
+            projected_trend,
+            fallback,
         ),
     }
     with _forecast_cache_lock:

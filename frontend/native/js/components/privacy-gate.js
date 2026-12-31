@@ -37,7 +37,7 @@ function content() {
     sections.append(item)
   }
   body.append(sections,
-    element('p', 'privacy-context', 'Los proyectos guardados pueden incluir copias de tus fuentes. Los registros operativos y las copias de seguridad pueden conservarse durante plazos distintos. Al usar IA, el proveedor configurado puede recibir mensajes, datos de contexto o audio.'),
+    element('p', 'privacy-context', 'Los proyectos guardados pueden incluir copias de tus fuentes. En Mi Espacio eliges guardar tablas privadas y, de forma opcional, el archivo completo. Cerrar sesión no elimina las copias guardadas. Los registros operativos y las copias de seguridad pueden conservarse durante plazos distintos. Al usar IA, el proveedor configurado puede recibir mensajes, datos de contexto o audio.'),
     element('blockquote', '', 'Nuestra misión es transformar tus datos en inteligencia, no apropiarnos de ellos.'),
   )
   return body

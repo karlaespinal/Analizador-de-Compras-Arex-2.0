@@ -1,4 +1,5 @@
 import { countryField } from './country-field.js'
+import { legalLinks } from './legal-links.js'
 
 function element(tagName, className = '', text = '') {
   const node = document.createElement(tagName)
@@ -103,7 +104,7 @@ export function renderAuthView(root, { mode, configured, callbackError, clientEr
     const retry = element('button', 'auth-submit', 'Reintentar')
     retry.type = 'button'
     retry.addEventListener('click', () => window.location.reload())
-    card.append(retry)
+    card.append(retry, legalLinks())
     root.replaceChildren(page)
     return
   }
@@ -196,5 +197,6 @@ export function renderAuthView(root, { mode, configured, callbackError, clientEr
   }
 
   card.append(modeSwitch, element('p', 'auth-privacy-note', 'Tu contraseña se gestiona de forma segura mediante Supabase.'))
+  card.append(legalLinks('Documentos de acceso y registro'))
   root.replaceChildren(page)
 }

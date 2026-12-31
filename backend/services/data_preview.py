@@ -128,6 +128,6 @@ def crear_vista_previa(
             digest = fingerprint.digest()
         payload["dataset_id"] = create_data_session(
             owner_id, safe_filename, dataframe, company_id, replace_dataset_id=replace_dataset_id,
-            import_id=import_id, import_digest=digest,
+            import_id=import_id, import_digest=digest, original_hash=sha256(content).digest(),
         )
     return payload

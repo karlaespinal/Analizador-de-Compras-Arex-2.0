@@ -18,3 +18,10 @@ supabase/.branches/
 !/.dev.vars.example
 infra/.wrangler/
 infra/.dev.vars*
+
+# Configuración estática local y perfiles temporales del navegador.
+/frontend/native/config.js
+**/.smoke-chrome-profile*/
+*.dpapi
+*.pfx
+*.p12

@@ -59,7 +59,7 @@ function makeHeaders(token, headers, hasJsonBody, company = getActiveCompanyId()
   return result
 }
 
-async function fetchResponse(path, { method = 'GET', token, body, headers, signal, companyId } = {}) {
+async function fetchResponse(path, { method = 'GET', token, body, headers, signal, companyId, oauthCookie = false } = {}) {
   const hasBody = body !== undefined
   const selectedCompany = companyId === undefined ? getActiveCompanyId() : companyId
   const controller = new AbortController()
@@ -75,7 +75,7 @@ async function fetchResponse(path, { method = 'GET', token, body, headers, signa
       method,
       headers: makeHeaders(token, headers, hasBody && !(body instanceof FormData), selectedCompany),
       body: hasBody ? (body instanceof FormData ? body : JSON.stringify(body)) : undefined,
-      credentials: 'omit',
+      credentials: oauthCookie ? 'same-origin' : 'omit',
       signal: controller.signal,
     })
     if (scope) responseScopes.set(response, scope)

@@ -8,7 +8,9 @@ from core.carga import ROLES
 
 FORECAST_MAPPING_ROLES = (*ROLES, "ventas_ultimo", "ventas_actual")
 ForecastLevel = Literal["codigo", "familia", "marca"]
-ForecastMethod = Literal["auto", "sma", "wma", "ses", "holt", "holt_winters", "croston", "sba"]
+ForecastMethod = Literal[
+    "auto", "sma", "wma", "ses", "mean", "naive", "seasonal_naive", "holt", "holt_winters", "croston", "sba", "tsb",
+]
 
 
 class ForecastSearchRequest(BaseModel):

@@ -1,4 +1,5 @@
 import { renderNativeModule } from '../modules/module-registry.js?v=20261220-phase6-mdm'
+import { legalLinks } from '../components/legal-links.js'
 import { renderArexPage } from '../modules/arex-page.js'
 import { renderArexChat } from '../modules/arex-chat.js?v=20261215-arex-voice'
 import { getActiveCompany } from '../services/company-context.js'
@@ -21,6 +22,7 @@ const navigationGroups = [
   { label: 'Principal', items: [
     ['dashboard', 'Dashboard', 'Resumen ejecutivo de compras e inventario.'],
     ['consolidacion-datos', 'Consolidación de Datos', 'Ingesta y perfilado inicial de fuentes empresariales.'],
+    ['mi-espacio', 'Mi Espacio', 'Biblioteca privada de datos y versiones.'],
     ['datos-lineal', 'Datos lineal', 'Carga y exploración del conjunto de datos.'],
     ['tablas-relacionadas', 'Tablas relacionadas', 'Relaciones, navegación y vistas de datos SQL.'],
     ['en-vivo', 'En vivo', 'Seguimiento de señales comerciales.'],
@@ -34,6 +36,7 @@ const navigationGroups = [
     ['reportes', 'Presentaciones y reportes', 'Informes y presentaciones ejecutivas.'],
   ] },
   { label: 'Administración', items: [
+    ['almacenamiento', 'Almacenamiento', 'Cuotas y consumo de almacenamiento.'],
     ['usuarios', 'Usuarios y empresas', 'Gestión de acceso y contexto empresarial.'],
     ['configuraciones', 'Configuraciones', 'Ajustes de apariencia, Proyectado y conexiones de base de datos.'],
   ] },
@@ -49,6 +52,8 @@ const advancedAnalysisRoutes = new Set([
 const navigationIcons = {
   dashboard: 'M3 3h7v9H3z M14 3h7v5h-7z M3 16h7v5H3z M14 12h7v9h-7z',
   'consolidacion-datos': 'M3 4h18v16H3z M3 8h18 M3 12h18 M3 16h18',
+  'mi-espacio': 'M3 6h7l2 2h9v12H3z M8 13h8 M8 16h5',
+  almacenamiento: 'M3 5h18v6H3z M3 13h18v6H3z M6 8h1 M6 16h1',
   'datos-lineal': 'M3 4h18v16H3z M3 9h18 M3 14.5h18 M9 9v11 M15 9v11',
   'tablas-relacionadas': 'M2 3h8v7H2z M14 14h8v7h-8z M2 6h8 M14 17h8 M10 7h7v4 M14 18H7v-5',
   'en-vivo': 'M2 12h5l3-9 4 18 3-9h5',
@@ -164,6 +169,7 @@ export function renderAppShell(root, { route, user, accessToken, apiStatus, them
     const groupNode = element('section', 'nav-group')
     groupNode.append(element('h2', 'nav-group-label', group.label))
     for (const [path, label] of items) {
+      if (path === 'almacenamiento' && companyContext?.globalRole?.codigo !== 'superadmin_arex') continue
       const link = element('a', `nav-link${route === path ? ' nav-link--active' : ''}`, label)
       link.prepend(navigationIcon(path))
       link.href = `#/` + path
@@ -180,6 +186,7 @@ export function renderAppShell(root, { route, user, accessToken, apiStatus, them
   const connection = element('div', `connection-indicator connection-indicator--${apiStatus}`)
   connection.append(element('span', 'connection-dot'), element('span', '', apiStatus === 'checking' ? 'Comprobando API' : apiStatus === 'online' ? 'API conectada' : 'API sin conexión'))
   sidebarFooter.append(connection, element('p', '', 'Interfaz nativa en migración gradual.'))
+  sidebarFooter.append(legalLinks('Documentos del menú principal'))
   sidebar.append(brand, workspace, nav, sidebarFooter)
 
   const mainColumn = element('div', 'main-column')

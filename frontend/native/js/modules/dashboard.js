@@ -2,7 +2,8 @@ import { formatNumber, mountChart, svgNode } from './dashboard-charts.js'
 import { getActiveCompanyId } from '../services/active-company.js'
 import { bindAgent, unbindAgent, dashboardDestination } from '../services/agent.js'
 import { button, dataTable, element, feedback, field, selectInput, textInput } from '../core/dom.js'
-import { getDashboardDataset } from '../services/active-dataset.js'
+import { getDashboardDataset as activeDashboardDataset } from '../services/active-dataset.js'
+import { drivePanel, driveInfo, refreshDrive, commitDrive } from './google-drive.js'
 import { requestApi } from '../services/api-client.js'
 import { renderPredictive } from './predictive.js'
 import { createDashboardIntelligence } from './dashboard-intelligence.js'
@@ -20,10 +21,19 @@ const metricLabels = {
   suggested_purchase_value: 'Valor estimado de compra', items_to_buy: 'Artículos que requieren compra',
   average_lead_time_days: 'Lead time promedio (días)', historical_months: 'Meses de histórico disponibles',
   ventas_12_periodos: 'Ventas acumuladas · últimos 12 meses', promedio_mensual: 'Promedio mensual',
-  mayor_venta: 'Mayor venta mensual', menor_venta: 'Menor venta mensual',
+  mediana_mensual: 'Mediana mensual', mayor_venta: 'Mayor venta mensual', menor_venta: 'Menor venta mensual',
+  promedio_ultimos_3: 'Promedio últimos tres meses', promedio_ultimos_6: 'Promedio últimos seis meses',
+  meses_sin_ventas: 'Meses sin ventas', pronostico_segundo_mes: 'Pronóstico · segundo mes',
+  pronostico_tercer_mes: 'Pronóstico · tercer mes', demanda_30_dias: 'Demanda proyectada · 30 días',
   pronostico_proximo_mes: 'Pronóstico · próximo mes', demanda_60_dias: 'Demanda proyectada · 60 días',
   demanda_90_dias: 'Demanda proyectada · 90 días', variacion_pronostico: 'Variación vs. promedio histórico',
-  tendencia_general: 'Tendencia general', precision_wape: 'WAPE · validación temporal',
+  tendencia_general: 'Tendencia histórica', tendencia_proyectada: 'Tendencia proyectada',
+  precision_wape: 'WAPE · validación temporal', rmse_validacion: 'RMSE · validación temporal',
+  mase_validacion: 'MASE · validación temporal', periodos_validacion: 'Orígenes de validación',
+  modelo_seleccionado: 'Modelo seleccionado', nivel_confiabilidad: 'Nivel de confiabilidad',
+  clasificacion_demanda: 'Clasificación de demanda', cantidad_atipicos: 'Posibles valores atípicos',
+  riesgo_subestimacion: 'Riesgo de subestimación', riesgo_sobreestimacion: 'Riesgo de sobreestimación',
+  variacion_ultimos_3_vs_anteriores: 'Cambio reciente · 3 vs. 3 meses',
   variacion_ultimo_periodo: 'Variación M.1 vs. M.2', mae_validacion: 'MAE · validación temporal',
   forecast_bias: 'Forecast Bias · validación temporal', variacion_total: 'Variación acumulada histórica',
   desviacion_estandar: 'Desviación estándar mensual', coeficiente_variacion: 'Coeficiente de variación',
@@ -49,7 +59,7 @@ const metricStyles = {
 function emptyForecastState() {
   return {
     level: 'codigo', query: '', selected: null, suggestions: [], result: null, maximized: false,
-    method: 'auto', window: 12, horizon: 3, loading: false, searching: false, error: '', searchError: '',
+    method: 'auto', window: 12, horizon: 3, chartMode: 'monthly', loading: false, searching: false, error: '', searchError: '',
     interpretation: '', interpretationLoading: false, interpretationError: '',
     searchGeneration: 0, analysisGeneration: 0, interpretationGeneration: 0,
     timer: null, host: null, sourceKey: '',
@@ -60,13 +70,24 @@ function emptyState() {
   return {
     accessToken: '', activeTab: 'resumen', result: null, sourceKey: '', loading: false, error: '', generation: 0,
     granularity: 'Mensual', includeTransit: false, preferenceDataset: '', forecast: emptyForecastState(),
-    sourceMode: 'traditional',
+    sourceMode: 'traditional', driveSource: null, driveError: '', checkedAt: '',
   }
 }
 
 let state = emptyState()
 let publishedDashboard = null
 let consolidationDashboard = null
+
+function getDashboardDataset() {
+  return state.sourceMode === 'drive' ? state.driveSource : activeDashboardDataset()
+}
+
+function releaseDrive(current, source) {
+  if (source?.dataset_id && source.company_id === getActiveCompanyId()) {
+    void requestApi('/api/v1/data/' + encodeURIComponent(source.dataset_id),
+      { token: current.accessToken, method: 'DELETE' }).catch(() => {})
+  }
+}
 
 function savePreferences(datasetId) {
   if (!datasetId) return
@@ -332,10 +353,19 @@ function forecastNumber(value) {
     : '—'
 }
 
-function renderForecastChart(result) {
+function renderForecastChart(result, viewMode = 'monthly') {
   const card = element('div', 'dashboard-native-forecast-chart-card')
-  const historical = result.history ?? []
-  const forecast = result.forecast ?? []
+  const isCumulative = viewMode === 'cumulative'
+  const isComparison = viewMode === 'comparison'
+  const historical = (isCumulative ? result.cumulative_history : result.history) ?? []
+  const comparisonModels = isComparison ? result.model_forecasts ?? [] : []
+  const comparisonForecast = comparisonModels[0]?.values?.map((value, index) => ({
+    period: result.forecast?.[index]?.period ?? `Periodo +${index + 1}`,
+    value,
+    lower: null,
+    upper: null,
+  }))
+  const forecast = (isCumulative ? result.cumulative_forecast : isComparison ? comparisonForecast : result.forecast) ?? []
   const isMonthlySeries = String(result.history_source ?? '').toLocaleLowerCase('es').includes('columnas m')
     || historical.some((point) => /^m\.?\s*\d+$/i.test(String(point.period ?? '')))
   const futureLabels = ['Próximo mes', 'Mes +2', 'Mes +3']
@@ -348,6 +378,7 @@ function renderForecastChart(result) {
   const values = [
     ...points.filter((point) => isNumeric(point.value)).map((point) => Number(point.value)),
     ...plottedForecast.flatMap((point) => [point.lower, point.upper]).filter(isNumeric).map(Number),
+    ...comparisonModels.flatMap((model) => model.values ?? []).filter(isNumeric).map(Number),
   ]
   if (!values.length) {
     card.append(feedback('info', 'No hay valores numéricos para representar; no se generaron estimaciones.'))
@@ -375,7 +406,9 @@ function renderForecastChart(result) {
     : null)
   const svg = svgNode('svg', {
     viewBox: `0 0 ${viewWidth} 370`, role: 'img',
-    'aria-label': 'Ventas históricas y pronóstico en unidades', preserveAspectRatio: 'xMidYMid meet',
+    'aria-label': isComparison ? 'Comparación de modelos de pronóstico' :
+      isCumulative ? 'Ventas acumuladas y pronóstico acumulado' : 'Ventas históricas y pronóstico en unidades',
+    preserveAspectRatio: 'xMidYMid meet',
   })
 
   for (let tick = 0; tick <= 4; tick += 1) {
@@ -390,10 +423,10 @@ function renderForecastChart(result) {
     x: 20, y: (plotTop + plotBottom) / 2, class: 'dashboard-native-forecast-axis-label',
     'text-anchor': 'middle', transform: `rotate(-90 20 ${(plotTop + plotBottom) / 2})`,
   })
-  axisLabel.textContent = 'Unidades'
+  axisLabel.textContent = isCumulative ? 'Unidades acumuladas' : 'Unidades'
   svg.append(axisLabel)
 
-  const rangePoints = plottedForecast.map((point, index) => {
+  const rangePoints = isComparison ? [] : plottedForecast.map((point, index) => {
     if (!isNumeric(point.lower) || !isNumeric(point.upper)) return null
     const x = xPosition(historical.length + index)
     return { upper: `${x},${yPosition(point.upper)}`, lower: `${x},${yPosition(point.lower)}` }
@@ -414,12 +447,16 @@ function renderForecastChart(result) {
     }))
   }
 
-  const drawSegments = (series, className, initialPoint = null) => {
+  const drawSegments = (series, className, initialPoint = null, color = null) => {
     let segment = []
     const draw = () => {
-      if (segment.length > 1) svg.append(svgNode('polyline', {
-        points: segment.map(({ x, y }) => `${x},${y}`).join(' '), class: className,
-      }))
+      if (segment.length > 1) {
+        const line = svgNode('polyline', {
+          points: segment.map(({ x, y }) => `${x},${y}`).join(' '), class: className,
+        })
+        if (color) line.style.stroke = color
+        svg.append(line)
+      }
       segment = []
     }
     series.forEach((point, index) => {
@@ -436,7 +473,17 @@ function renderForecastChart(result) {
   const forecastCoordinates = coordinates.slice(historical.length)
   drawSegments(historicalCoordinates, 'dashboard-native-forecast-line--real')
   const lastHistorical = historicalCoordinates.filter(Boolean).at(-1) ?? null
-  drawSegments(forecastCoordinates, 'dashboard-native-forecast-line--estimated', lastHistorical)
+  if (isComparison) {
+    const colors = ['#F59E0B', '#10b981', '#06b6d4', '#8b5cf6', '#ef4444', '#64748b', '#ec4899', '#84cc16']
+    comparisonModels.forEach((model, modelIndex) => {
+      const pointsForModel = (model.values ?? []).map((value, index) => isNumeric(value)
+        ? { x: xPosition(historical.length + index), y: yPosition(value) }
+        : null)
+      drawSegments(pointsForModel, 'dashboard-native-forecast-line--comparison', lastHistorical, colors[modelIndex % colors.length])
+    })
+  } else {
+    drawSegments(forecastCoordinates, 'dashboard-native-forecast-line--estimated', lastHistorical)
+  }
 
   if (plottedForecast.length && historical.length) {
     const dividerX = (xPosition(historical.length - 1) + xPosition(historical.length)) / 2
@@ -449,6 +496,7 @@ function renderForecastChart(result) {
   coordinates.forEach((point) => {
     if (!point) return
     const isEstimate = point.index >= historical.length
+    if (isComparison && isEstimate) return
     const marker = isEstimate
       ? svgNode('polygon', {
         points: `${point.x},${point.y - 6} ${point.x + 6},${point.y} ${point.x},${point.y + 6} ${point.x - 6},${point.y}`,
@@ -500,36 +548,78 @@ function forecastLegendItem(tone, label) {
 }
 
 function renderForecastKpis(result) {
-  const definitions = [
-    ['ventas_12_periodos', 'Ventas acumuladas · últimos 12 meses', 'Suma de 12 meses completos de ventas, incluidos los meses con venta cero.'],
-    ['promedio_mensual', 'Promedio mensual', 'Promedio aritmético de los períodos históricos reales disponibles.'],
-    ['mayor_venta', 'Mayor venta mensual', 'Máximo observado en el histórico real.'],
-    ['menor_venta', 'Menor venta mensual', 'Mínimo observado en el histórico real.'],
-    ['pronostico_proximo_mes', 'Pronóstico · próximo mes', 'Primera estimación del método seleccionado.'],
-    ['demanda_60_dias', 'Demanda proyectada · 60 días', 'Suma de las dos primeras estimaciones disponibles.'],
-    ['demanda_90_dias', 'Demanda proyectada · 90 días', 'Suma de las tres primeras estimaciones disponibles.'],
-    ['variacion_pronostico', 'Variación vs. promedio histórico', '((Pronóstico próximo mes / promedio histórico) − 1) × 100.'],
-    ['variacion_ultimo_periodo', 'Variación M.1 vs. M.2', 'Variación porcentual del período más reciente respecto al anterior.'],
-    ['tendencia_general', 'Tendencia general', 'Dirección entre el primer y el último período histórico disponible.'],
-    ['mae_validacion', 'MAE · validación temporal', 'Error absoluto medio medido con períodos anteriores al dato pronosticado.'],
-    ['precision_wape', 'WAPE · validación temporal', 'Error porcentual absoluto ponderado de la validación temporal.'],
-    ['forecast_bias', 'Forecast Bias · validación temporal', 'Diferencia porcentual acumulada entre pronósticos y valores reales.'],
+  const groups = [
+    { title: 'Comportamiento histórico', definitions: [
+      ['ventas_12_periodos', 'Ventas acumuladas · 12 meses', 'Suma de 12 meses completos, incluidos los meses con venta cero.'],
+      ['promedio_mensual', 'Promedio mensual', 'Promedio aritmético de los períodos históricos reales disponibles.'],
+      ['mediana_mensual', 'Mediana mensual', 'Mediana de las ventas mensuales observadas.'],
+      ['mayor_venta', 'Mayor venta mensual', 'Máximo observado en el histórico real.'],
+      ['menor_venta', 'Menor venta mensual', 'Mínimo observado en el histórico real.'],
+      ['promedio_ultimos_3', 'Promedio últimos 3 meses', 'Promedio de los tres períodos históricos más recientes.'],
+      ['promedio_ultimos_6', 'Promedio últimos 6 meses', 'Promedio de los seis períodos históricos más recientes.'],
+      ['desviacion_estandar', 'Desviación estándar', 'Volatilidad absoluta de las ventas mensuales.'],
+      ['coeficiente_variacion', 'Coeficiente de variación', 'Desviación estándar dividida entre el promedio mensual.'],
+      ['meses_sin_ventas', 'Meses sin ventas', 'Cuenta solo ceros observados; los faltantes no se tratan como cero.'],
+    ] },
+    { title: 'Predicción futura', definitions: [
+      ['pronostico_proximo_mes', 'Pronóstico · mes +1', 'Predicción individual del primer período futuro.'],
+      ['pronostico_segundo_mes', 'Pronóstico · mes +2', 'Predicción individual del segundo período futuro.'],
+      ['pronostico_tercer_mes', 'Pronóstico · mes +3', 'Predicción individual del tercer período futuro.'],
+      ['demanda_30_dias', 'Demanda acumulada · 30 días', 'Equivale al primer período mensual cuando la fuente es mensual.'],
+      ['demanda_60_dias', 'Demanda acumulada · 60 días', 'Suma del primer y segundo pronóstico mensual.'],
+      ['demanda_90_dias', 'Demanda acumulada · 90 días', 'Suma de los tres pronósticos mensuales.'],
+      ['variacion_pronostico', 'Variación vs. promedio', 'Cambio esperado del primer mes frente al promedio histórico.'],
+      ['tendencia_proyectada', 'Tendencia proyectada', 'Dirección calculada únicamente sobre el vector futuro.'],
+    ] },
+    { title: 'Calidad estadística', definitions: [
+      ['modelo_seleccionado', 'Modelo seleccionado', 'Método aplicado al vector futuro.'],
+      ['mae_validacion', 'MAE · validación temporal', 'Error absoluto medio fuera de muestra.'],
+      ['rmse_validacion', 'RMSE · validación temporal', 'Raíz del error cuadrático medio fuera de muestra.'],
+      ['precision_wape', 'WAPE · validación temporal', 'Error absoluto ponderado por las ventas reales.'],
+      ['mase_validacion', 'MASE · validación temporal', 'MAE escalado frente al cambio medio del entrenamiento.'],
+      ['forecast_bias', 'Forecast Bias', 'Negativo indica subestimación; positivo, sobreestimación.'],
+      ['nivel_confiabilidad', 'Confiabilidad', 'Nivel basado en historial, error, sesgo, variabilidad y estabilidad.'],
+      ['periodos_validacion', 'Orígenes de validación', 'Cantidad mínima de orígenes evaluados entre horizontes.'],
+    ] },
+    { title: 'Inteligencia de demanda', definitions: [
+      ['clasificacion_demanda', 'Clasificación de demanda', 'Clasificación basada en frecuencia, volatilidad y tendencia.'],
+      ['tendencia_general', 'Tendencia histórica', 'Dirección estimada sobre las ventas observadas.'],
+      ['variacion_ultimo_periodo', 'Variación M.1 vs. M.2', 'Cambio del último período frente al anterior.'],
+      ['variacion_ultimos_3_vs_anteriores', 'Cambio reciente · 3 vs. 3 meses', 'Compara los últimos tres meses con los tres anteriores.'],
+      ['cantidad_atipicos', 'Posibles valores atípicos', 'Conteo de períodos marcados; los valores no se eliminan.'],
+      ['riesgo_subestimacion', 'Riesgo de subestimación', 'Señal basada en el sesgo fuera de muestra.'],
+      ['riesgo_sobreestimacion', 'Riesgo de sobreestimación', 'Señal basada en el sesgo fuera de muestra.'],
+    ] },
   ]
-  const grid = element('div', 'dashboard-native-metrics dashboard-native-forecast-kpis')
-  definitions.forEach(([key, label, help]) => {
-    const value = result.kpis?.[key]
-    const isPercent = ['variacion_pronostico', 'variacion_ultimo_periodo', 'precision_wape', 'forecast_bias'].includes(key)
-    const formatted = key === 'tendencia_general'
-      ? (value || '—')
-      : value === null || value === undefined
+  const grid = element('div', 'dashboard-native-forecast-kpi-groups')
+  const textKeys = new Set([
+    'modelo_seleccionado', 'nivel_confiabilidad', 'clasificacion_demanda', 'tendencia_general',
+    'tendencia_proyectada', 'riesgo_subestimacion', 'riesgo_sobreestimacion',
+  ])
+  groups.forEach(({ title, definitions }) => {
+    const section = element('section', 'dashboard-native-forecast-kpi-group')
+    section.append(element('h4', 'dashboard-native-forecast-kpi-heading', title))
+    const cards = element('div', 'dashboard-native-metrics dashboard-native-forecast-kpis')
+    definitions.forEach(([key, label, help]) => {
+      const value = result.kpis?.[key]
+      const isPercent = [
+        'variacion_pronostico', 'variacion_ultimo_periodo', 'variacion_ultimos_3_vs_anteriores',
+        'precision_wape', 'forecast_bias',
+      ].includes(key)
+      const formatted = value === null || value === undefined
         ? '—'
-        : isPercent
-          ? `${Number(value).toLocaleString('es-ES', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`
-          : forecastNumber(value)
-    const card = metricCard(key, formatted)
-    card.title = help
-    card.setAttribute('aria-label', `${label}. ${help}`)
-    grid.append(card)
+        : textKeys.has(key)
+          ? String(value)
+          : isPercent
+            ? `${Number(value).toLocaleString('es-ES', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`
+            : forecastNumber(value)
+      const card = metricCard(key, formatted)
+      card.title = help
+      card.setAttribute('aria-label', `${label}. ${help}`)
+      cards.append(card)
+    })
+    section.append(cards)
+    grid.append(section)
   })
   return grid
 }
@@ -559,27 +649,54 @@ function renderForecastResult(result, forecast, container) {
   }
 
   wrapper.append(renderForecastKpis(result))
-  wrapper.append(renderForecastChart(result))
+  const chartMode = forecast.chartMode ?? 'monthly'
+  const chartModeInput = selectInput('forecast-chart-mode', [
+    { value: 'monthly', label: 'Pronóstico mensual' },
+    { value: 'cumulative', label: 'Demanda acumulada' },
+    { value: 'comparison', label: 'Comparación de modelos' },
+  ], chartMode)
+  chartModeInput.addEventListener('change', () => {
+    forecast.chartMode = chartModeInput.value
+    render(container)
+  })
+  wrapper.append(field('Vista gráfica', chartModeInput, 'dashboard-native-forecast-chart-controls'))
+  wrapper.append(renderForecastChart(result, chartMode))
   const legend = element('div', 'dashboard-native-forecast-legend')
-  legend.append(
-    forecastLegendItem('real', 'Ventas reales'),
-    forecastLegendItem('estimated', 'Pronóstico · estimación'),
-  )
+  legend.append(forecastLegendItem(
+    'real', chartMode === 'cumulative' ? 'Ventas acumuladas observadas' : 'Ventas reales',
+  ))
+  if (chartMode === 'comparison') {
+    const colors = result.model_forecasts ?? []
+    colors.forEach((model, index) => {
+      legend.append(forecastLegendItem(`comparison-${index % 8}`, model.method))
+    })
+  } else {
+    legend.append(forecastLegendItem(
+      'estimated', chartMode === 'cumulative' ? 'Pronóstico acumulado' : 'Pronóstico mensual',
+    ))
+  }
+  if (chartMode !== 'comparison' && projected.some((point) => point.lower_80 !== null && point.lower_80 !== undefined)) {
+    legend.append(forecastLegendItem('range', 'Intervalo empírico 80 %'))
+  }
   wrapper.append(legend)
 
   const tableRecords = historical.map((point) => ({
     Periodo: point.period,
     'Ventas históricas': forecastNumber(point.value),
+    'Límite inferior 80 %': '—',
     Pronóstico: '—',
+    'Límite superior 80 %': '—',
   }))
   projected.forEach((point, index) => tableRecords.push({
     Periodo: forecastPeriod(point, index),
     'Ventas históricas': '—',
+    'Límite inferior 80 %': point.lower_80 === null || point.lower_80 === undefined ? '—' : forecastNumber(point.lower_80),
     Pronóstico: forecastNumber(point.value),
+    'Límite superior 80 %': point.upper_80 === null || point.upper_80 === undefined ? '—' : forecastNumber(point.upper_80),
   }))
   const table = element('div', 'dashboard-native-forecast-table')
   table.append(dataTable(
-    ['Periodo', 'Ventas históricas', 'Pronóstico'], tableRecords,
+    ['Periodo', 'Ventas históricas', 'Límite inferior 80 %', 'Pronóstico', 'Límite superior 80 %'], tableRecords,
     { className: 'native-data-table dashboard-native-forecast-data-table' },
   ))
   wrapper.append(table)
@@ -614,16 +731,57 @@ function renderForecastResult(result, forecast, container) {
     Estado: method.disponible ? 'Evaluado' : `No disponible · ${method.motivo ?? 'sin datos suficientes'}`,
     Validaciones: method.validaciones,
     MAE: method.mae === null ? '—' : forecastNumber(method.mae),
+    RMSE: method.rmse === null ? '—' : forecastNumber(method.rmse),
     WAPE: method.wape === null ? '—' : `${forecastNumber(method.wape)}%`,
+    MASE: method.mase === null ? '—' : forecastNumber(method.mase),
     'Forecast Bias': method.bias === null ? '—' : `${forecastNumber(method.bias)}%`,
   }))
   if (methodRecords.length) {
     const comparison = element('div', 'dashboard-native-forecast-comparison')
     comparison.append(element('h4', '', 'Comparación temporal de métodos'), dataTable(
-      ['Método', 'MAE', 'WAPE', 'Forecast Bias', 'Validaciones', 'Estado'], methodRecords,
+      ['Método', 'MAE', 'RMSE', 'WAPE', 'MASE', 'Forecast Bias', 'Validaciones', 'Estado'], methodRecords,
     ))
     additional.append(comparison)
   }
+  const selectedEvaluation = (result.methods ?? []).find((method) => method.method_id === result.selected_method)
+  const horizonRecords = Object.entries(selectedEvaluation?.horizon_metrics ?? {}).map(([horizon, metrics]) => ({
+    Horizonte: `Mes +${horizon}`,
+    Validaciones: metrics.validaciones,
+    MAE: metrics.mae === null ? '—' : forecastNumber(metrics.mae),
+    RMSE: metrics.rmse === null ? '—' : forecastNumber(metrics.rmse),
+    WAPE: metrics.wape === null ? '—' : `${forecastNumber(metrics.wape)}%`,
+    MASE: metrics.mase === null ? '—' : forecastNumber(metrics.mase),
+    'Forecast Bias': metrics.bias === null ? '—' : `${forecastNumber(metrics.bias)}%`,
+  }))
+  if (horizonRecords.length) {
+    const horizonComparison = element('div', 'dashboard-native-forecast-comparison')
+    horizonComparison.append(element('h4', '', 'Validación fuera de muestra por horizonte'), dataTable(
+      ['Horizonte', 'Validaciones', 'MAE', 'RMSE', 'WAPE', 'MASE', 'Forecast Bias'], horizonRecords,
+    ))
+    additional.append(horizonComparison)
+  }
+
+  const diagnosis = element('section', 'dashboard-native-forecast-diagnosis')
+  const diagnostic = result.diagnostic ?? {}
+  diagnosis.append(element('h4', '', 'Diagnóstico estadístico del pronóstico'))
+  diagnosis.append(element('p', '', result.interpretation ?? 'No hay evidencia estadística suficiente para generar una explicación.'))
+  const diagnosticFacts = element('ul', 'dashboard-native-forecast-diagnosis-facts')
+  const diagnosticItems = [
+    ['Modelo y selección', diagnostic.selection_reason],
+    ['Comportamiento', diagnostic.demand_classification],
+    ['Tendencia histórica / proyectada', `${diagnostic.historical_trend ?? 'No disponible'} / ${diagnostic.projected_trend ?? 'No disponible'}`],
+    ['Confiabilidad', diagnostic.reliability?.reason],
+    ['Riesgo de subestimación / sobreestimación', `${diagnostic.underestimation_risk ?? 'No evaluable'} / ${diagnostic.overestimation_risk ?? 'No evaluable'}`],
+    ['Limitación', diagnostic.limitations?.join(' ')],
+  ]
+  if (diagnostic.outliers?.length) {
+    diagnosticItems.push(['Valores atípicos', diagnostic.outliers.map((item) => `${item.period}: ${forecastNumber(item.value)}`).join(' · ')])
+  }
+  diagnosticItems.forEach(([label, value]) => {
+    if (value) diagnosticFacts.append(element('li', '', `${label}: ${value}`))
+  })
+  diagnosis.append(diagnosticFacts)
+  additional.append(diagnosis)
 
   const insight = element('div', 'dashboard-native-forecast-insight')
   const interpretation = forecast.interpretation || result.interpretation
@@ -680,6 +838,7 @@ function renderForecasting(panel) {
     next.method = forecast.method
     next.window = forecast.window
     next.horizon = forecast.horizon
+    next.chartMode = forecast.chartMode
     next.sourceKey = forecast.sourceKey
     state.forecast = next
     render(container)
@@ -721,10 +880,14 @@ function renderForecasting(panel) {
     { value: 'sma', label: 'Media móvil simple (SMA)' },
     { value: 'wma', label: 'Media móvil ponderada (WMA)' },
     { value: 'ses', label: 'Suavizamiento exponencial (SES)' },
+    { value: 'mean', label: 'Promedio histórico' },
+    { value: 'naive', label: 'Naive · último mes' },
+    { value: 'seasonal_naive', label: 'Seasonal Naive · ≥24 meses' },
     { value: 'holt', label: 'Holt amortiguado' },
     { value: 'holt_winters', label: 'Holt-Winters estacional' },
     { value: 'croston', label: 'Croston · demanda intermitente' },
     { value: 'sba', label: 'Croston SBA' },
+    { value: 'tsb', label: 'TSB · demanda intermitente' },
   ], forecast.method)
   method.addEventListener('change', () => {
     forecast.method = method.value
@@ -908,13 +1071,14 @@ function render(container) {
   const header = element('header', 'data-native-heading dashboard-native-heading')
   const titleRow = element('div', 'dashboard-native-title-row')
   titleRow.append(element('h1', '', 'Centro de análisis'))
-  if (state.source && state.sourceMode === 'traditional') {
-    titleRow.append(button(state.loading ? 'Actualizando…' : 'Actualizar análisis', 'data-native-button data-native-button--outline', () => { void refreshAnalysis(container, getDashboardDataset()) }, { disabled: state.loading }))
+  if (state.source && ['traditional', 'drive'].includes(state.sourceMode)) {
+    titleRow.append(button(state.loading ? 'Actualizando…' : state.sourceMode === 'drive' && state.driveSource?.provenance?.drive?.id ? 'Actualizar datos' : 'Actualizar análisis', 'data-native-button data-native-button--outline', () => { void refreshAnalysis(container, getDashboardDataset(), state.sourceMode === 'drive') }, { disabled: state.loading }))
   }
   header.append(titleRow, element('p', '', 'Transformamos tus datos en conocimiento estratégico para impulsar mejores decisiones.'))
   container.append(header)
   const sourceMode = selectInput('dashboard-source-mode', [
     { value: 'traditional', label: 'Dataset de Datos Lineal / Excel' },
+    { value: 'drive', label: 'Google Drive' },
     { value: 'consolidation', label: 'Consolidación de Datos' },
     { value: 'published', label: 'Modelo empresarial publicado' },
     { value: 'predictive', label: 'Forecasting · modelo publicado' },
@@ -922,7 +1086,10 @@ function render(container) {
   sourceMode.setAttribute('aria-label', 'Origen del análisis')
   sourceMode.addEventListener('change', () => {
     state.sourceMode = sourceMode.value
-    if (state.sourceMode === 'traditional') {
+    state.generation += 1
+    state.loading = false
+    state.driveError = ''
+    if (['traditional', 'drive'].includes(state.sourceMode)) {
       publishedDashboard?.dispose()
       publishedDashboard = null
       consolidationDashboard?.dispose()
@@ -939,6 +1106,32 @@ function render(container) {
     }
   })
   container.append(field('Origen del análisis', sourceMode, 'dashboard-native-source-mode'))
+  if (state.sourceMode === 'drive') {
+    drivePanel(container, state.accessToken, 'Dashboard', (source, view) => {
+      const previous = state.driveSource
+      state.driveSource = source
+      state.activeTab = view?.tab ?? 'resumen'
+      state.granularity = view?.granularity ?? 'Mensual'
+      state.includeTransit = view?.include_transit ?? false
+      state.agentFilters = {}
+      state.salesMonths = null
+      state.forecast = emptyForecastState()
+      state.checkedAt = new Date().toLocaleString('es')
+      void refreshAnalysis(container, source)
+      releaseDrive(state, previous)
+    }, state.driveSource, {
+      view: () => ({ tab: state.activeTab, granularity: state.granularity, include_transit: state.includeTransit }),
+      changed: () => render(container),
+    })
+    if (!state.driveSource) {
+      container.append(feedback('info', 'Elige un archivo de Google Drive para calcular los indicadores.'))
+      return
+    }
+    const status = state.driveError ? 'Error de conexión o lectura · Datos sin actualizar'
+      : state.loading ? 'Actualizando…' : state.error ? 'Error de análisis' : 'Conectado · Última lectura válida ' + state.checkedAt
+    container.append(element('p', 'data-native-privacy', driveInfo(state.driveSource) + ' · ' + status + ' · Manual'))
+    if (state.driveError) container.append(feedback('error', state.driveError))
+  }
   if (state.sourceMode === 'predictive') {
     publishedDashboard?.dispose()
     publishedDashboard = null
@@ -1031,7 +1224,7 @@ function render(container) {
   container.append(panel)
 }
 
-async function refreshAnalysis(container, source) {
+async function refreshAnalysis(container, source, sync = false) {
   const current = state
   if (!source?.dataset_id) {
     current.source = null
@@ -1045,11 +1238,23 @@ async function refreshAnalysis(container, source) {
   const generation = ++current.generation
   current.source = source
   current.sourceKey = key
-  current.result = null
+  const checkDrive = sync && current.sourceMode === 'drive' && source.provenance?.drive?.id
+  if (!checkDrive) current.result = null
+  current.driveError = ''
   current.loading = true
   current.error = ''
   render(container)
+  let candidate
   try {
+    if (checkDrive) {
+      candidate = await refreshDrive(current.accessToken, source)
+      if (state !== current || generation !== current.generation) return
+      if (!candidate && current.result) {
+        current.checkedAt = new Date().toLocaleString('es')
+        return
+      }
+      if (candidate) source = candidate
+    }
     const result = await requestApi('/api/v1/dashboard/analysis', {
       method: 'POST',
       token: current.accessToken,
@@ -1061,10 +1266,23 @@ async function refreshAnalysis(container, source) {
       },
     })
     if (state !== current || generation !== current.generation) return
+    if (candidate) {
+      await commitDrive(current.accessToken, candidate)
+      if (state !== current || generation !== current.generation) return
+      releaseDrive(current, current.driveSource)
+      current.source = current.driveSource = candidate
+      current.sourceKey = sourceKey(candidate)
+      current.forecast = emptyForecastState()
+    }
+    if (checkDrive) current.checkedAt = new Date().toLocaleString('es')
     current.result = result
   } catch (error) {
-    if (state === current && generation === current.generation) current.error = error instanceof Error ? error.message : 'No se pudo analizar la fuente activa.'
+    if (state === current && generation === current.generation) {
+      if (checkDrive && current.result) current.driveError = 'Se conservan los últimos indicadores válidos. ' + error.message
+      else current.error = error instanceof Error ? error.message : 'No se pudo analizar la fuente activa.'
+    }
   } finally {
+    if (candidate && current.driveSource !== candidate) releaseDrive(current, candidate)
     if (state === current && generation === current.generation) {
       current.loading = false
       render(container)
@@ -1076,10 +1294,11 @@ export function renderDashboard(container, accessToken) {
   bindAgent('dashboard', () => ({ source: getDashboardDataset(), tab: state.activeTab, granularity: state.granularity, include_transit: state.includeTransit, filters: state.agentFilters ?? {}, sales_months: state.salesMonths, selected: state.forecast.selected ? [state.forecast.selected.value] : [] }), {
     'dashboard-invalidated': () => {
       state.forecast = emptyForecastState()
-      if (state.sourceMode === 'traditional') void refreshAnalysis(container, getDashboardDataset())
+      if (['traditional', 'drive'].includes(state.sourceMode)) void refreshAnalysis(container, getDashboardDataset())
     }
   })
   if (state.accessToken && state.accessToken !== accessToken) {
+    releaseDrive(state, state.driveSource)
     publishedDashboard?.dispose()
     publishedDashboard = null
     consolidationDashboard?.dispose()
@@ -1119,7 +1338,7 @@ export function renderDashboard(container, accessToken) {
       selected: { value: selection, label: selection }, result, method, horizon, window }
   }
   const key = sourceKey(source)
-  if (state.sourceMode === 'traditional' && key !== state.sourceKey) {
+  if (['traditional', 'drive'].includes(state.sourceMode) && key !== state.sourceKey) {
     void refreshAnalysis(container, source)
     return
   }
@@ -1127,6 +1346,7 @@ export function renderDashboard(container, accessToken) {
 }
 
 export function disposeDashboard() {
+  releaseDrive(state, state.driveSource)
   unbindAgent()
   publishedDashboard?.dispose()
   publishedDashboard = null

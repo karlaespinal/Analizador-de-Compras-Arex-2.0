@@ -2,6 +2,7 @@ import { bindAgent, unbindAgent } from '../services/agent.js'
 import { getActiveCompanyId } from '../services/active-company.js'
 import { button, dataTable, element, feedback, field, selectInput, textInput } from '../core/dom.js'
 import { requestApi, uploadFile } from '../services/api-client.js'
+import { driveInfo, drivePanel, refreshDrive, commitDrive } from './google-drive.js'
 
 const emptyFields = () => ({ date: '', article: '', quantity: '' })
 const views = [
@@ -100,10 +101,11 @@ function clearRefresh() {
 
 function configureRefresh(container) {
   clearRefresh()
-  if (state.analysisRequest?.source_type !== 'sql') return
+  const delay = state.analysisRequest?.source_type === 'sql' ? 30000 : 0
+  if (!delay) return
   state.refreshTimer = window.setInterval(() => {
     if (state.analysisRequest) void executeAnalysis(container, state.analysisRequest, true)
-  }, 30_000)
+  }, delay)
 }
 
 async function executeAnalysis(container, request, automatic = false) {
@@ -114,19 +116,39 @@ async function executeAnalysis(container, request, automatic = false) {
   else current.busy = true
   current.error = ''
   render(container)
+  const previous = current.preview
+  let candidate
   try {
+    if (automatic && previous?.provenance?.drive?.id) {
+      candidate = await refreshDrive(current.accessToken, previous)
+      if (state !== current || current.analysisRequest !== request) return
+      if (candidate) request = { ...request, dataset_id: candidate.dataset_id }
+      else if (current.analysis) {
+        current.updatedAt = new Date().toLocaleTimeString('es-ES')
+        return
+      }
+    }
     const result = await requestApi('/api/v1/live/analyze', { method: 'POST', token: current.accessToken, body: request })
-    if (state !== current) return
+    if (state !== current || current.preview !== previous || !current.analysisRequest) return
+    if (candidate) {
+      await commitDrive(current.accessToken, candidate)
+      if (state !== current || current.preview !== previous) return
+      current.preview = candidate
+      current.analysisRequest = request
+      void deleteDataset(previous.dataset_id, current.accessToken)
+    }
     current.analysis = result
     current.fields = result.fields
     current.updatedAt = new Date().toLocaleTimeString('es-ES')
   } catch (error) {
     if (state === current) current.error = error instanceof Error ? error.message : 'No se pudo analizar la fuente.'
   } finally {
+    if (candidate && current.preview !== candidate) void deleteDataset(candidate.dataset_id, current.accessToken)
     if (state === current) {
       current.inFlight = false
       current.busy = false
       current.refreshing = false
+      if (automatic && current.preview?.provenance?.drive) configureRefresh(container)
       render(container)
     }
   }
@@ -287,7 +309,7 @@ function renderResults(container) {
   const heading = element('div', 'data-native-preview-heading')
   heading.append(element('div'))
   heading.firstChild.append(element('span', 'data-native-kicker', 'RESULTADOS REALES'), element('h2', '', 'Resumen comercial'), element('p', '', `${analysis.source} · ${analysis.source_rows.toLocaleString('es')} filas leídas · actualizado ${current.updatedAt || 'ahora'}`))
-  heading.append(button(current.refreshing ? 'Actualizando…' : 'Actualizar', 'data-native-button data-native-button--outline', () => {
+  heading.append(button(current.refreshing ? 'Actualizando…' : current.preview?.provenance?.drive?.id ? 'Actualizar datos' : 'Actualizar', 'data-native-button data-native-button--outline', () => {
     if (current.analysisRequest) void executeAnalysis(container, current.analysisRequest, true)
   }, { disabled: current.refreshing || current.busy }))
   results.append(heading)
@@ -333,6 +355,18 @@ function render(container) {
   const header = element('header', 'data-native-heading')
   header.append(element('p', 'data-native-eyebrow', 'AREX 2.0 · MONITOREO COMERCIAL'), element('h1', '', 'En vivo'), element('p', '', 'Analiza ventas, cambios de tendencia y señales de abastecimiento con tus datos reales.'))
   container.append(header)
+  if (!state.inFlight && !state.uploadBusy) drivePanel(container, state.accessToken, 'En vivo', copy => {
+    const previous = state.preview
+    clearRefresh()
+    state.catalogController?.abort()
+    const mapping = copy.mapping ?? {}
+    const fields = { date: mapping.fecha_venta, article: mapping.codigo || mapping.descripcion, quantity: mapping.unidades_venta }
+    Object.assign(state, { sourceType: 'dataset', preview: copy, file: null, sheet: copy.selected_sheet ?? '',
+      headerRow: copy.header_row, fields: Object.values(fields).every(Boolean) ? fields : emptyFields(),
+      analysis: null, analysisRequest: null, error: '', updatedAt: '' })
+    if (previous) void deleteDataset(previous.dataset_id, state.accessToken)
+    render(container)
+  }, state.preview, { changed: () => { configureRefresh(container); render(container) } })
   const card = element('section', 'data-native-card live-native-source')
   card.append(element('span', 'data-native-kicker', 'FUENTE DE VENTAS'), element('h2', '', '¿Qué datos quieres analizar?'))
   const toggles = element('div', 'live-native-source-toggle')
@@ -361,7 +395,7 @@ function render(container) {
     })
     fileLabel.append(element('span', 'data-native-file-mark', '▤'))
     const fileCopy = element('span', 'data-native-file-copy')
-    fileCopy.append(element('strong', '', state.file?.name ?? 'Seleccionar archivo'), element('small', '', 'CSV, XLSX o XLSM · carga temporal · límite del backend'))
+    fileCopy.append(element('strong', '', state.file?.name ?? state.preview?.filename ?? 'Seleccionar archivo'), element('small', '', 'CSV, XLSX o XLSM · carga temporal · límite del backend'))
     fileLabel.append(fileCopy, element('span', 'data-native-file-action', 'Examinar'), input)
     sourceFields.append(fileLabel)
     if (state.preview?.sheets.length) {
@@ -370,9 +404,14 @@ function render(container) {
       sourceFields.append(field('Hoja Excel', sheet, 'native-field'))
     }
     const headerRow = textInput({ name: 'header-row', value: state.headerRow, type: 'number', min: 1, max: 50, required: true })
+    headerRow.disabled = Boolean(state.preview?.provenance?.drive)
     headerRow.addEventListener('input', () => { state.headerRow = Number(headerRow.value) || 1; state.analysis = null; state.analysisRequest = null })
     sourceFields.append(field('Fila de encabezado', headerRow, 'native-field'))
-    sourceFields.append(button(state.uploadBusy ? 'Procesando…' : state.preview ? 'Procesar selección' : 'Procesar archivo', 'data-native-button data-native-button--outline', () => { void processFile(container) }, { disabled: !state.file || state.uploadBusy }))
+    if (!state.preview?.provenance?.drive) sourceFields.append(button(state.uploadBusy ? 'Procesando…' : state.preview ? 'Procesar selección' : 'Procesar archivo', 'data-native-button data-native-button--outline', () => { void processFile(container) }, { disabled: !state.file || state.uploadBusy }))
+    else {
+      card.append(feedback('info', driveInfo(state.preview) + ' · Actualización manual.' +
+        ' Usa una fila por venta, con fecha, artículo y cantidad vendida.'))
+    }
     if (state.preview) sourceFields.append(element('p', 'data-native-privacy', `${state.preview.filename} · ${state.preview.rows.toLocaleString('es')} filas · fuente temporal.`))
     card.append(sourceFields)
   } else {

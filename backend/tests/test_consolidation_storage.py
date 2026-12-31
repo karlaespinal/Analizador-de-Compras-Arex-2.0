@@ -304,7 +304,7 @@ def test_excel_object_dates_keep_scalar_types_and_legacy_hashes():
 
 
 @pytest.mark.parametrize("failure,expected,status", [
-    ("UndefinedTable", "migraciones", 503), ("InsufficientPrivilege", "Permisos", 403),
+    ("UndefinedTable", "soporte", 503), ("InsufficientPrivilege", "Permisos", 403),
     ("OperationalError", "conexión", 503), ("PoolTimeout", "ocupadas", 503),
     ("QueryCanceled", "canceló", 503), ("UniqueViolation", "ya procesada", 409),
 ])

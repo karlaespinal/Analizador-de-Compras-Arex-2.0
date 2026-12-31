@@ -1,5 +1,5 @@
-import { DurableObject } from 'cloudflare:workers'
-import { environment, proxy, replicaNames } from './proxy.js'
+import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers'
+import { environment, googleCallback, proxy, replicaNames } from './proxy.js'
 
 const IMAGE_ROLLOUT_KEY = 'arex-container-image-rollout'
 const SIGTERM = 15
@@ -20,6 +20,36 @@ function logRolloutFailure(stage, error, rollbackError = null) {
     error: errorSummary(error),
     ...(rollbackError ? { rollback_error: errorSummary(rollbackError) } : {}),
   })
+}
+
+// Private loopback service for the container. Never routed by the public fetch handler.
+export class SpaceBucket extends WorkerEntrypoint {
+  async fetch(request) {
+    const token = this.ctx.props?.token
+    if (!token || request.headers.get('X-Arex-Storage') !== token) return new Response(null, {status: 403})
+    const key = new URL(request.url).pathname.slice(1)
+    if (!/^workspace\/v1\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.(table|original)$/.test(key)) {
+      return new Response(null, {status: 400})
+    }
+    const bucket = this.env.SPACE_BUCKET
+    switch (request.method) {
+      case 'PUT': {
+        const written = await bucket.put(key, request.body, {onlyIf: {etagDoesNotMatch: '*'}})
+        return new Response(null, {status: written ? 201 : 409})
+      }
+      case 'GET': {
+        const object = await bucket.get(key)
+        return new Response(object?.body ?? null, {status: object ? 200 : 404})
+      }
+      case 'HEAD':
+        return new Response(null, {status: await bucket.head(key) ? 200 : 404, headers: {'X-Arex-Store': 'v1'}})
+      case 'DELETE':
+        await bucket.delete(key)
+        return new Response(null, {status: 204})
+      default:
+        return new Response(null, {status: 405})
+    }
+  }
 }
 
 export class ArexContainer extends DurableObject {
@@ -119,10 +149,17 @@ export class ArexContainer extends DurableObject {
   }
 
   async startImage(container, image) {
+    const env = environment(this.env)
+    if (this.env.SPACE_BUCKET) {
+      const token = crypto.randomUUID()
+      await container.interceptOutboundHttp('space.internal', this.ctx.exports.SpaceBucket({ props: { token } }))
+      env.AREX_SPACE_STORE = 'binding'
+      env.AREX_SPACE_TOKEN = token
+    }
     await container.start({
       image,
       instance: 'standard-2',
-      env: environment(this.env),
+      env,
       enableInternet: true,
     })
     await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS)
@@ -216,9 +253,14 @@ export class ArexContainer extends DurableObject {
       port = await starting
     }
     const url = new URL(request.url)
+    // The private hop is HTTP. Only attest the exact public HTTPS callback.
+    const callback = url.origin + url.pathname === googleCallback && request.method === 'GET'
     url.protocol = 'http:'
     try {
-      return await port.fetch(new Request(url, request))
+      const internal = new Request(url, request)
+      internal.headers.delete('X-AREX-Google-Callback')
+      if (callback) internal.headers.set('X-AREX-Google-Callback', 'https')
+      return await port.fetch(internal)
     } catch {
       this.activePort = null
       return new Response(null, { status: 503 })

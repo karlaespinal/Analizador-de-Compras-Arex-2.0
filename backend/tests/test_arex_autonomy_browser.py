@@ -27,11 +27,12 @@ await loadCompanyContext('browser-user', 'test-token')
 setActiveCompanyId('{COMPANY}')
 primeAppearanceForUser('browser-user')
 renderConfigurations(document.querySelector('#settings-host'), 'test-token')
-window.changeAutonomyCompany = setActiveCompanyId
+window.reloadMembership = () => loadCompanyContext('browser-user', 'test-token', {{force: true}})
 </script></body></html>"""
 
 
 def test_autonomy_settings_grant_revoke_and_company_scope(tmp_path):
+    active_company = COMPANY
     playwright = pytest.importorskip("playwright.sync_api")
     requests = []
     api_calls = []
@@ -103,8 +104,7 @@ def test_autonomy_settings_grant_revoke_and_company_scope(tmp_path):
             })
         if url.path == "/api/v1/companies/context":
             return route.fulfill(json={"companies": [
-                {"id": COMPANY, "nombre_comercial": "Empresa de prueba"},
-                {"id": OTHER_COMPANY, "nombre_comercial": "Otra empresa"},
+                {"id": active_company, "nombre_comercial": "Empresa de prueba"},
             ], "global_role": "member"})
         if url.path == "/api/v1/preferences/appearance":
             if request.method == "PUT":
@@ -156,7 +156,9 @@ def test_autonomy_settings_grant_revoke_and_company_scope(tmp_path):
         page.get_by_text("Planificación inteligente desactivada", exact=False).wait_for()
         assert requests[-1]["enabled"] is False
 
-        page.evaluate("company => window.changeAutonomyCompany(company)", OTHER_COMPANY)
+        # A user has exactly one active membership at a time.
+        active_company = OTHER_COMPANY
+        page.evaluate("() => window.reloadMembership()")
         page.get_by_text("Planificación inteligente desactivada", exact=False).wait_for()
         assert any(item.get("company_id") == OTHER_COMPANY for item in requests)
         assert appearance["advanced_analysis_visible"] is True

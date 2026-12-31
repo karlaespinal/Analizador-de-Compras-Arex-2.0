@@ -1,8 +1,10 @@
+import { saveControls, spacePicker } from './workspace.js'
+import { driveInfo, drivePanel, refreshDrive, commitDrive, releaseCandidate } from './google-drive.js'
 import { diagnosis, feedControls, planControls } from './procurement.js'
 import { detailActions } from '../services/projected-actions.js'
 import { bindAgent, unbindAgent, rememberProjection, activeProjection } from '../services/agent.js'
 import { button, dataTable, element, feedback, field, selectInput, textInput } from '../core/dom.js'
-import { getActiveAnalysis, getActiveDataset, setActiveAnalysis } from '../services/active-dataset.js'
+import { getActiveAnalysis, getActiveDataset, setActiveAnalysis, setActiveDataset } from '../services/active-dataset.js'
 import { getActiveCompanyId } from '../services/active-company.js'
 import { navigate } from '../core/router.js'
 import { downloadFile, requestApi, uploadFile } from '../services/api-client.js'
@@ -464,7 +466,7 @@ function changeSource(container, next) {
   if (next === 'published_model') void loadPublishedModels(container)
 }
 
-async function calculate(container, event) {
+async function calculate(container, event, updatingDrive = false) {
   event.preventDefault()
   const current = state
   current.error = ''
@@ -513,10 +515,17 @@ async function calculate(container, event) {
   current.page = 1
   current.search = ''
   current.onlyPurchase = false
-  clearCalculation(current)
+  if (!updatingDrive) clearCalculation(current)
+  let candidate, replacement, proposed
   const generation = current.calculationGeneration
   render(container)
   try {
+    if (updatingDrive) {
+      candidate = await refreshDrive(current.accessToken, getActiveDataset())
+      if (state !== current || generation !== current.calculationGeneration) return
+      if (!candidate) { current.publicationNotice = 'La fuente ya está actualizada.'; return }
+      request.dataset_id = candidate.dataset_id
+    }
     const validation = await requestApi('/api/v1/projected/validate', { method: 'POST', token: current.accessToken, body: request })
     current.validation = validation
     if (!validation.valid) {
@@ -541,12 +550,27 @@ async function calculate(container, event) {
       await deleteResult(calculation.result_id, current.accessToken)
       return
     }
-    current.calculation = calculation
+    if (updatingDrive) proposed = calculation
+    else current.calculation = calculation
     const activeAnalysis = getActiveAnalysis()
-    const replaceId = current.sourceType === 'published_model' ? null : (activeAnalysis?.dataset_id ?? null)
+    const replaceId = updatingDrive || current.sourceType === 'published_model' ? null : (activeAnalysis?.dataset_id ?? null)
     const publishPath = `/api/v1/projected/results/${encodeURIComponent(calculation.result_id)}/publish${replaceId ? `?replace_dataset_id=${encodeURIComponent(replaceId)}` : ''}`
     try {
       const published = await requestApi(publishPath, { method: 'POST', token: current.accessToken })
+      if (updatingDrive) {
+        replacement = { ...published, company_id: current.companyId }
+        if (state !== current || generation !== current.calculationGeneration) return
+        await commitDrive(current.accessToken, candidate)
+        if (state !== current || generation !== current.calculationGeneration) return
+        const previous = current.calculation
+        current.preview = candidate
+        current.calculation = calculation
+        current.queryController?.abort()
+        current.query = current.lineal = null
+        setActiveDataset(candidate)
+        proposed = replacement = null
+        if (previous) void deleteResult(previous.result_id, current.accessToken)
+      }
       current.publication = published.dataset_id
       rememberProjection(calculation, current.publication)
       setActiveAnalysis({ ...published, company_id: current.companyId })
@@ -555,12 +579,17 @@ async function calculate(container, event) {
       }
     } catch (error) {
       if (state === current && current.calculationGeneration === generation) {
+        if (updatingDrive) throw error
         current.publicationNotice = `Proyectado calculó las sugerencias, pero no pudo publicarlas en Dashboard: ${error instanceof Error ? error.message : 'error de publicación'}`
       }
     }
   } catch (error) {
-    if (state === current && current.calculationGeneration === generation) current.error = error instanceof Error ? error.message : 'No se pudo calcular Proyectado.'
+    if (state === current && current.calculationGeneration === generation) current.error =
+      (updatingDrive ? 'Se conserva la revisión anterior. ' : '') + (error instanceof Error ? error.message : 'No se pudo calcular Proyectado.')
   } finally {
+    if (candidate && current.preview !== candidate) releaseCandidate(current.accessToken, candidate)
+    if (replacement) releaseCandidate(current.accessToken, replacement)
+    if (proposed) void deleteResult(proposed.result_id, current.accessToken)
     if (state === current) {
       current.busy = false
       render(container)
@@ -1026,6 +1055,7 @@ function renderResults(container) {
   heading.firstChild.append(element('span', 'data-native-kicker', `RESULTADO REAL · ${calculation.source}`), element('h2', '', 'Planificación de compra'), element('p', '', `${Number(calculation.source_rows ?? 0).toLocaleString('es')} filas consultadas · ${calculation.source_type === 'sql' ? 'conexión SQL de solo lectura' : calculation.source_type === 'published_model' ? 'modelo publicado de solo lectura' : 'fuente temporal de Datos Lineal'}.`))
   heading.append(element('span', 'projected-native-count', `${calculation.summary.items_analyzed.toLocaleString('es')} artículos`))
   results.append(heading)
+  saveControls(results, state.accessToken, null, calculation)
   if (calculation.model) {
     results.append(planControls(state, true))
     if (calculation.forecast) results.append(feedback('info', 'Pronóstico ' + calculation.forecast.run_id +
@@ -1270,9 +1300,23 @@ function render(container) {
   const header = element('header', 'data-native-heading')
   header.append(element('p', 'data-native-eyebrow', 'AREX 2.0 · PLANIFICACIÓN DE COMPRAS'), element('h1', '', 'Proyectado'), element('p', '', 'Calcula sugerencias de compra con el motor analítico Python y tus datos reales.'))
   container.append(header)
+  if (!state.busy && !state.hydrating) {
+    const openSource = copy => {
+      invalidateSource(state)
+      void loadActiveDataset(container, copy)
+    }
+    spacePicker(container, state.accessToken, 'Proyectado', openSource)
+    drivePanel(container, state.accessToken, 'Proyectado', openSource)
+    if (state.sourceType === 'dataset' && state.preview?.provenance?.drive) {
+      container.append(feedback('info', driveInfo(state.preview)))
+      if (state.preview.provenance.drive.id) container.append(button('Actualizar datos',
+        'data-native-button data-native-button--outline', event => calculate(container, event, true)))
+    }
+  }
   const card = element('section', 'data-native-card projected-native-source')
   const toggles = element('div', 'live-native-source-toggle')
-  toggles.append(button('Fuente Datos Lineal', `live-native-tab${state.sourceType === 'dataset' ? ' live-native-tab--active' : ''}`, () => changeSource(container, 'dataset')))
+  toggles.append(button('Importar nuevo archivo', 'live-native-tab', () => navigate('datos-lineal')))
+  toggles.append(button(getActiveDataset() ? 'Reutilizar fuente de Datos Lineal' : 'Fuente Datos Lineal', `live-native-tab${state.sourceType === 'dataset' ? ' live-native-tab--active' : ''}`, () => changeSource(container, 'dataset')))
   toggles.append(button('Modelo publicado', `live-native-tab${state.sourceType === 'published_model' ? ' live-native-tab--active' : ''}`, () => changeSource(container, 'published_model')))
   toggles.append(button('Conexión SQL', `live-native-tab${state.sourceType === 'sql' ? ' live-native-tab--active' : ''}`, () => changeSource(container, 'sql')))
   card.append(toggles, renderConnectionFields(container))

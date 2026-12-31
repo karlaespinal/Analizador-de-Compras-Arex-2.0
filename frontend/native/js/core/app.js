@@ -15,9 +15,14 @@ import {
   subscribeAuth,
   updatePassword,
 } from '../services/auth.js'
-import { setDatasetOwner } from '../services/active-dataset.js'
+import { getActiveDataset, setDatasetOwner } from '../services/active-dataset.js'
+import { getActiveCompanyId } from '../services/active-company.js'
 import { getCompanyContext, loadCompanyContext, resetCompanyContext } from '../services/company-context.js'
 import { getApiHealth, observePrivacyPending } from '../services/api-client.js'
+import {
+  persistActiveWorkspaceSource,
+  restoreActiveWorkspaceSource,
+} from '../services/workspace-sources.js'
 import {
   loadAppearanceForUser,
   primeAppearanceForUser,
@@ -33,6 +38,10 @@ let viewError = ''
 let theme = readTheme()
 let mountedRoute = ''
 let appearanceUser = ''
+let sourceRestoreKey = ''
+let sourceRestorePending
+let sourceRestoreGeneration = 0
+let sourceRestoreOwner = ''
 
 let privacySession = null
 
@@ -190,6 +199,35 @@ function handleNavigate(route, notice) {
   navigate(route)
 }
 
+function restoreSourceForScope(userId, token, companyId, module) {
+  const key = JSON.stringify([userId, companyId, module])
+  if (sourceRestoreKey === key || sourceRestorePending?.key === key) return
+  const generation = ++sourceRestoreGeneration
+  sourceRestorePending = { key }
+  const previousDatasetId = getActiveDataset()?.dataset_id ?? null
+  let sourceChanged = false
+  let failed = false
+  const isCurrent = () => sourceRestoreGeneration === generation &&
+    authState.session?.user?.id === userId && authState.session?.access_token === token &&
+    getActiveCompanyId() === companyId &&
+    (currentRoute() === 'proyectado' ? 'projected' : 'shared') === module
+  void restoreActiveWorkspaceSource(token, module, isCurrent).then(() => {
+    if (isCurrent()) sourceChanged = previousDatasetId !== (getActiveDataset()?.dataset_id ?? null)
+  }).catch(error => {
+    if (isCurrent()) {
+      failed = true
+      viewError = `No se pudo recuperar la fuente activa: ${error.message}`
+    }
+  }).finally(() => {
+    if (sourceRestoreGeneration !== generation) return
+    sourceRestorePending = undefined
+    sourceRestoreKey = key
+    if (!isCurrent() || (!sourceChanged && !failed)) return
+    if (sourceChanged && mountedRoute === currentRoute()) disposeNativeModule(mountedRoute)
+    render()
+  })
+}
+
 function render() {
   if (!root) return
   applyTheme()
@@ -213,7 +251,10 @@ function render() {
   if (!privacyReady(userId)) return
 
   let route = currentRoute()
-  if (mountedRoute && mountedRoute !== route) disposeNativeModule(mountedRoute)
+  if (mountedRoute && mountedRoute !== route) {
+    sourceRestoreKey = ''
+    disposeNativeModule(mountedRoute)
+  }
   mountedRoute = route
   if (!route) {
     navigate(authState.session ? 'dashboard' : 'login', { replace: true })
@@ -263,6 +304,14 @@ function render() {
     void loadCompanyContext(userId, authState.session.access_token)
   }
   const companyContext = getCompanyContext()
+  const companyId = getActiveCompanyId()
+  if (companyContext.loaded && companyContext.userId === userId && companyId) {
+    const module = route === 'proyectado' ? 'projected' : 'shared'
+    const key = JSON.stringify([userId, companyId, module])
+    if (sourceRestoreKey !== key) {
+      restoreSourceForScope(userId, authState.session.access_token, companyId, module)
+    }
+  }
   const shellNotice = viewError
     ? { kind: 'error', message: viewError }
     : companyContext.error
@@ -308,7 +357,14 @@ observeNavigation(() => {
 })
 subscribeAuth((nextState) => {
   authState = nextState
-  setDatasetOwner(nextState.session?.user?.id ?? '')
+  const nextOwner = nextState.session?.user?.id ?? ''
+  setDatasetOwner(nextOwner)
+  if (sourceRestoreOwner !== nextOwner) {
+    sourceRestoreOwner = nextOwner
+    sourceRestoreKey = ''
+    sourceRestorePending = undefined
+    sourceRestoreGeneration += 1
+  }
   if (!nextState.session?.user?.id) {
     clearPrivacy()
     resetCompanyContext()
@@ -321,11 +377,24 @@ window.addEventListener('arex:company-context-updated', () => {
 })
 window.addEventListener('arex:active-company-changed', () => {
   if (!authState.session) return
+  sourceRestoreKey = ''
   if (mountedRoute) {
     disposeNativeModule(mountedRoute)
     mountedRoute = ''
   }
   render()
+})
+
+window.addEventListener('arex:active-source-selected', event => {
+  const token = authState.session?.access_token
+  const companyId = getActiveCompanyId()
+  if (!token || !companyId) return
+  const module = currentRoute() === 'proyectado' ? 'projected' : 'shared'
+  void persistActiveWorkspaceSource(token,module,event.detail?.source).catch(error => {
+    if (getActiveCompanyId() !== companyId) return
+    viewError = `No se pudo guardar la fuente activa: ${error.message}`
+    render()
+  })
 })
 window.addEventListener('arex:advanced-analysis-visibility-changed', () => {
   if (authState.session) render()

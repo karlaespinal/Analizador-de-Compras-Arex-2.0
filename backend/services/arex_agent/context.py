@@ -20,6 +20,8 @@ def company_role(user, company):
 
 def verify_origin(result, owner, company):
     origin = getattr(result, "provenance", None) or {}
+    if origin.get("google_data") or origin.get("drive") or getattr(result,"google_data",False):
+        raise ValueError("Por privacidad, el asistente no procesa fuentes de Google ni sus derivados.")
     if origin.get("model_id"):
         from backend.services.projected_procurement import _consumable
         _consumable(origin["model_id"], origin["model_version"], owner, company, origin["snapshot_sha256"])

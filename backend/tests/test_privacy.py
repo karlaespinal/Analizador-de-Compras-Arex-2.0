@@ -88,6 +88,15 @@ def test_all_business_routes_require_acceptance(gate):
     client, _, _ = gate
     tested = 0
     for path, operations in client.app.openapi()["paths"].items():
+        if path == "/api/v1/integrations/google/callback":
+            # The provider redirects without Supabase headers. Only /finish can bind a grant.
+            assert set(operations) == {"get"}
+            result = client.get(path,params={"state":"invalid","code":"private-code"})
+            assert result.status_code == 400 and "private-code" not in result.text
+            assert result.headers["cache-control"] == "private, no-store"
+            finish = client.post("/api/v1/integrations/google/finish")
+            assert finish.status_code == 403 and finish.headers.get("x-arex-privacy") == "pending"
+            continue
         if path in {"/api/v1/health", "/api/v1/arex/f6-local", BASE + "accept", BASE + "status"}:
             continue
         url = re.sub(r"\{[^}]+\}", "00000000-0000-4000-8000-000000000001", path)

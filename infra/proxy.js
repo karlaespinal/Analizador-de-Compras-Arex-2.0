@@ -2,6 +2,7 @@ export const singleton = 'arex-singleton'
 
 const names = [
   'SUPABASE_URL', 'SUPABASE_ANON_KEY',
+  'AREX_SPACE_STORE', 'AREX_R2_ACCOUNT', 'AREX_R2_BUCKET', 'AREX_R2_ACCESS_KEY', 'AREX_R2_SECRET_KEY',
   'AREX_DB_ENDPOINT_ALLOWLIST', 'AREX_AGENT_DATABASE_URL', 'AREX_AGENT_REQUIRE_DATABASE',
   'AREX_DATA_USER_MIB', 'AREX_DATA_COMPANY_MIB', 'AREX_DATA_CACHE_MIB', 'AREX_DATASET_MIB', 'AREX_DATASETS_TOTAL',
   'AREX_DATASETS_PER_USER', 'AREX_DATA_IDLE_MINUTES',
@@ -9,6 +10,12 @@ const names = [
   'AREX_CLAUDE_MODEL', 'AREX_CONCURRENCY', 'OPENBLAS_NUM_THREADS',
   'OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS',
 ]
+
+const googleBindings = [
+  'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_PICKER_API_KEY',
+  'GOOGLE_PROJECT_NUMBER', 'GOOGLE_REDIRECT_URI', 'AREX_CONNECTOR_ENCRYPTION_KEYS',
+]
+export const googleCallback = 'https://arexanalytics.com/api/v1/integrations/google/callback'
 
 export function environment(env) {
   // Dashboard bindings may be JSON numbers. Container environment values must be strings.
@@ -18,6 +25,15 @@ export function environment(env) {
     if (typeof value === 'string' && value) result[name] = value
     if ((name === 'AREX_CONCURRENCY' || name.startsWith('AREX_DATA')) &&
         Number.isSafeInteger(value) && value > 0) result[name] = String(value)
+  }
+  if (env.AREX_GOOGLE_CONNECTOR_ENABLED === 'true' &&
+      env.GOOGLE_REDIRECT_URI === googleCallback &&
+      env.GOOGLE_PROJECT_NUMBER === '1019604073392' &&
+      typeof env.GOOGLE_CLIENT_ID === 'string' &&
+      env.GOOGLE_CLIENT_ID.startsWith(env.GOOGLE_PROJECT_NUMBER + '-') &&
+      googleBindings.every(name => typeof env[name] === 'string' && env[name].trim())) {
+    result.AREX_GOOGLE_CONNECTOR_ENABLED = 'true'
+    for (const name of googleBindings) result[name] = env[name]
   }
   return result
 }

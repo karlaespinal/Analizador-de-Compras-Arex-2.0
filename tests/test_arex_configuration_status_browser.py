@@ -66,13 +66,13 @@ def test_provider_status_stays_stable_across_configuration_renders():
         }""")
 
         page.wait_for_function("""() =>
-          document.querySelector('.arex-gemini-status')?.textContent === 'Selecciona un proveedor configurado.'
+          document.querySelector('.arex-gemini-body > .arex-gemini-status')?.textContent === 'Selecciona un proveedor configurado.'
         """)
         page.evaluate("""() => window.renderConfigurationsForTest(
           document.querySelector('main'), 'test-token'
         )""")
 
-        assert page.locator(".arex-gemini-status").inner_text() == "Selecciona un proveedor configurado."
+        assert page.locator(".arex-gemini-body > .arex-gemini-status").inner_text() == "Selecciona un proveedor configurado."
         assert len(configuration_requests) == 1
         save = page.get_by_role("button", name="Guardar capacidades")
         save.wait_for()

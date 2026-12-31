@@ -1,0 +1,25 @@
+.space-panel { display:grid; gap: .85rem; min-width:0; color:var(--text); }
+.space-panel > * { min-width:0; }
+.space-panel h2,.space-panel h3 { margin:0; font-size:1rem; color:var(--text-strong); }
+.space-note { display:block; color:var(--muted-strong); line-height:1.55; font-size:.75rem; overflow-wrap:anywhere; }
+.space-row,.space-filters { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.space-save-actions { justify-content:center; margin-top:12px; }
+.space-panel .data-native-button { max-width:100%; white-space:normal; }
+.space-between { justify-content:space-between; }
+.space-filters { align-items:end; }
+.space-filters label { flex:1 1 9rem; min-width:0; }
+.space-panel label { display:grid; gap:.35rem; color:var(--muted-strong); font-size:.75rem; }
+.space-panel :is(input:not([type=checkbox]), select) { width:100%; min-width:0; min-height:2.35rem; padding:.5rem .7rem; font:inherit; border:1px solid var(--line-strong); border-radius:.55rem; background:var(--surface); color:var(--text); }
+.space-panel input[type=checkbox] { justify-self:start; accent-color:var(--accent); width:1rem; height:1rem; }
+.space-panel summary { cursor:pointer; font-size:.86rem; font-weight:650; color:var(--text-strong); overflow-wrap:anywhere; }
+.space-panel details[open] > summary,details.space-panel[open] > summary { margin-bottom:.6rem; }
+.space-source { display:grid; gap:.6rem; border:1px solid var(--line); padding:1rem; border-radius:.8rem; overflow-wrap:anywhere; background:var(--surface-soft); }
+.space-source > label { max-width:26rem; }
+.space-source > form { margin:.8rem 0; }
+.space-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(8rem,100%),1fr)); gap:.65rem; }
+.space-panel progress { accent-color:var(--accent); height:.6rem; }
+.space-meter { width:100%; }
+.space-dialog { width:min(28rem,92vw); padding:1.4rem; background:var(--surface); color:var(--text); border:1px solid var(--line); border-radius:1rem; box-shadow:var(--shadow-card); }
+.space-dialog::backdrop { background:rgba(10,16,32,.64); }
+@media(max-width:640px){ .space-source{padding:.7rem;} }
+@media(max-width:480px){ .space-panel .data-native-button { flex:1 1 100%; } }

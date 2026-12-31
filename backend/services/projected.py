@@ -290,6 +290,11 @@ def _calculate_projected(request: ProjectedCalculateRequest, owner_id: str) -> d
     )
     result_session.provenance = provenance
     result_session.source_dataset = request.dataset_id if request.source_type == "dataset" else None
+    if request.source_type == "dataset":
+        result_session.space_input = (session.provenance or {}).get("space")
+        result_session.google_data = bool((session.provenance or {}).get("google_data") or (session.provenance or {}).get("drive"))
+    elif provenance:
+        result_session.space_input = {"model_id": str(request.model_id), "version": source_version, "source_id": str(request.source_id)}
     result_session.source_version = source_version
     result_session.mapping = mapping
     result_session.config = engine_config
@@ -301,6 +306,7 @@ def _calculate_projected(request: ProjectedCalculateRequest, owner_id: str) -> d
     result_session.calculated_columns = tuple(result.columns)
     return {
         "result_id": result_session.result_id,
+        **({"google_data": True} if result_session.google_data else {}),
         "source": result_session.source,
         "source_type": request.source_type,
         "source_id": request.dataset_id if request.source_type == "dataset" else (
@@ -349,7 +355,7 @@ def publish_projected_result(result_id: str, owner_id: str, replace_dataset_id: 
             published.edit_version += 1
             published.edit_history.clear()
             published.projected_id = result_id
-            published.provenance = result.provenance
+            published.provenance = {"google_data":True} if result.google_data else result.provenance
             dataset_id = published.dataset_id
             dataframe = published.dataframe
             version = published.edit_version
@@ -362,15 +368,16 @@ def publish_projected_result(result_id: str, owner_id: str, replace_dataset_id: 
                 version = published.edit_version
                 dataframe = published.dataframe
                 dataset_id = published.dataset_id
-                published.provenance = result.provenance
+                published.provenance = {"google_data":True} if result.google_data else result.provenance
         except DataSessionError:
             result.published_dataset_id = None
     if not result.published_dataset_id:
-        dataset_id = create_data_session(owner_id, filename, result.dataframe, result.company_id)
+        dataset_id = create_data_session(owner_id, filename, result.dataframe, result.company_id,
+                                         allow_eviction=not result.google_data)
         result.published_dataset_id = dataset_id
         with access_data_session(dataset_id, owner_id) as published:
             published.projected_id = result_id
-            published.provenance = result.provenance
+            published.provenance = {"google_data":True} if result.google_data else result.provenance
         dataframe = result.dataframe
         version = 0
     return {
@@ -379,7 +386,7 @@ def publish_projected_result(result_id: str, owner_id: str, replace_dataset_id: 
         "rows": len(dataframe),
         "columns": [str(column) for column in dataframe.columns],
         "mapping": detectar_mapeo([str(column) for column in dataframe.columns]),
-        "provenance": result.provenance,
+        "provenance": {"google_data": True} if result.google_data else result.provenance,
         "preview": json.loads(dataframe.head(100).to_json(orient="records", date_format="iso", force_ascii=False)),
         "sheets": [],
         "selected_sheet": None,

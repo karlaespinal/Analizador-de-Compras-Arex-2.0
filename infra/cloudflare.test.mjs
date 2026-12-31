@@ -6,13 +6,82 @@ import test from 'node:test'
 const hooks = registerHooks({
   resolve(name, context, next) {
     if (name === 'cloudflare:workers') {
-      return { shortCircuit: true, url: 'data:text/javascript,export class DurableObject {}' }
+      return { shortCircuit: true, url: 'data:text/javascript,export class DurableObject {} export class WorkerEntrypoint {}' }
     }
     return next(name, context)
   },
 })
-const { ArexContainer } = await import('./worker.js')
+const { default: worker, ArexContainer, SpaceBucket } = await import('./worker.js')
 hooks.deregister()
+
+test('anonymous legal pages pass through the Worker and container without redirects', async () => {
+  const container = makeContainer()
+  const instance = makeInstance(container)
+  const port = container.getTcpPort(8080)
+  const requests = []
+  container.getTcpPort = () => ({
+    async fetch(request) {
+      if (!(request instanceof Request) || new URL(request.url).pathname === '/api/v1/health') {
+        return port.fetch(request)
+      }
+      requests.push([request.method, new URL(request.url).pathname, request.headers.has('authorization'),
+        request.headers.has('cookie'), request.headers.has('X-AREX-Google-Callback')])
+      return new Response(request.method === 'HEAD' ? null : 'AREX', {
+        headers: { 'Content-Type': 'text/html', 'Content-Security-Policy': "default-src 'none'" },
+      })
+    },
+  })
+  for (const path of ['/privacidad', '/terminos']) {
+    for (const method of ['GET', 'HEAD']) {
+      const response = await worker.fetch(new Request('https://arexanalytics.com' + path, { method }),
+        { AREX: { getByName: () => instance } })
+      assert.equal(response.status, 200)
+      assert.deepEqual(requests.pop(), [method, path, false, false, false])
+      assert.equal(response.headers.get('Content-Security-Policy'), "default-src 'none'")
+      assert.match(response.headers.get('Cache-Control'), /no-store/)
+      assert.ok(!response.headers.has('location') && !response.headers.has('set-cookie'))
+      assert.equal(await response.text(), method === 'HEAD' ? '' : 'AREX')
+    }
+  }
+})
+
+test('private R2 binding limits access to the current instance and immutable object keys', async () => {
+  const container = makeContainer()
+  const instance = makeInstance(container)
+  const gateway = new SpaceBucket()
+  const objects = new Map()
+  instance.env.SPACE_BUCKET = {
+    async put(key, body, opts) {
+      assert.equal(opts.onlyIf.etagDoesNotMatch, '*')
+      if (objects.has(key)) return null
+      objects.set(key, await new Response(body).text())
+      return {}
+    },
+    async get(key) { return objects.has(key) ? {body: objects.get(key)} : null },
+    async head(key) { return objects.has(key) },
+    async delete(key) { objects.delete(key) },
+  }
+  gateway.env = instance.env
+  instance.ctx.exports = {SpaceBucket(ctx) { gateway.ctx = ctx; return gateway }}
+  container.interceptOutboundHttp = async (host, target) => {
+    assert.equal(host, 'space.internal')
+    assert.equal(target, gateway)
+  }
+  await instance.ready(container)
+  const env = container.state.startOptions[0].env
+  assert.equal(env.AREX_SPACE_STORE, 'binding')
+  const path = 'workspace/v1/' + crypto.randomUUID() + '.table'
+  const send = (method, key = path, token = env.AREX_SPACE_TOKEN) =>
+    gateway.fetch(new Request('http://space.internal/' + key, { method,
+      headers: {'X-Arex-Storage': token}, body: method === 'PUT' ? 'synthetic' : undefined }))
+  assert.equal((await send('GET', path, 'wrong')).status, 403)
+  assert.equal((await send('GET', 'unrelated')).status, 400)
+  assert.equal((await send('PUT')).status, 201)
+  assert.equal((await send('PUT')).status, 409)
+  assert.equal(await (await send('GET')).text(), 'synthetic')
+  assert.equal((await send('DELETE')).status, 204)
+  assert.equal((await send('HEAD')).status, 404)
+})
 
 const panel = {
   AREX_CONCURRENCY: '23',
@@ -127,6 +196,31 @@ function makeInstance(container, storage = makeStorage()) {
 function request(path = '/api/v1/health') {
   return new Request(`https://arex.example${path}`)
 }
+
+test('Google callback attestation is limited to the exact public HTTPS URL', async () => {
+  const container = makeContainer()
+  const instance = makeInstance(container)
+  const port = container.getTcpPort(8080)
+  let last
+  container.getTcpPort = () => ({
+    fetch(input) {
+      if (input instanceof Request) last = input
+      return port.fetch(input)
+    },
+  })
+  const path = '/api/v1/integrations/google/callback'
+  const key = 'X-AREX-Google-Callback'
+  for (const [origin, route, expected] of [
+    ['https://arexanalytics.com', path, 'https'],
+    ['http://arexanalytics.com', path, null],
+    ['https://example.invalid', path, null],
+    ['https://arexanalytics.com', path + '/', null],
+  ]) {
+    await instance.fetch(new Request(origin + route + '?state=test', { headers: { [key]: 'https' } }))
+    assert.equal(last.headers.get(key), expected)
+    assert.equal(new URL(last.url).search, '?state=test')
+  }
+})
 
 test('a stopped container starts the desired image and verifies health', async () => {
   const container = makeContainer({ desired: 'image-v1' })

@@ -10,6 +10,9 @@
 !core/**/*.py
 !database/*.py
 !frontend/native/index.html
+!frontend/native/legal/pagina.html
+!frontend/native/legal/privacidad.html
+!frontend/native/legal/terminos.html
 !frontend/native/favicon.ico
 !frontend/native/js/**/*.js
 !frontend/native/css/**/*.css

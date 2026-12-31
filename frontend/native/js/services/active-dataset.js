@@ -54,6 +54,8 @@ export function getActiveDataset() {
 export function setActiveDataset(source) {
   selectScope()
   if (!source?.dataset_id || (source.company_id !== undefined && source.company_id !== getActiveCompanyId())) return null
+  const previousReference = JSON.stringify([activeSource?.dataset_id, activeSource?.provenance?.space?.id,
+    activeSource?.provenance?.space?.version])
   activeAnalysis = null
   activeSource = {
     dataset_id: source.dataset_id, version: source.version ?? undefined,
@@ -63,7 +65,8 @@ export function setActiveDataset(source) {
     selected_sheet: Object.hasOwn(source, 'selected_sheet') ? source.selected_sheet : activeSource?.selected_sheet ?? null,
     header_row: Number(source.header_row ?? activeSource?.header_row) || 1,
     notice: source.notice ?? '',
-    provenance: source.provenance ? { ...source.provenance } : null,
+    provenance: source.provenance ? { ...source.provenance } :
+      source.dataset_id === activeSource?.dataset_id ? activeSource.provenance ?? null : null,
     rows: Number(source.rows) || 0,
     columns: Array.isArray(source.columns) ? [...source.columns] : [],
     mapping: { ...(source.mapping ?? {}) },
@@ -72,9 +75,20 @@ export function setActiveDataset(source) {
   try {
     window.sessionStorage.removeItem(analysisKey)
     const { preview, ...metadata } = activeSource
+    if (metadata.provenance?.google_data || metadata.provenance?.drive) {
+      const { transformations, ...origin } = metadata.provenance
+      metadata.provenance = origin
+    }
     window.sessionStorage.setItem(sourceKey, JSON.stringify(metadata))
   } catch {
     // El origen sigue disponible durante la navegación aunque el navegador bloquee el almacenamiento de sesión.
+  }
+  const nextReference = JSON.stringify([activeSource.dataset_id, activeSource.provenance?.space?.id,
+    activeSource.provenance?.space?.version])
+  if (previousReference !== nextReference) {
+    window.dispatchEvent(new CustomEvent('arex:active-source-selected', {
+      detail: { source: { dataset_id: activeSource.dataset_id, provenance: activeSource.provenance } },
+    }))
   }
   return getActiveDataset()
 }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 from datetime import datetime
 from typing import Any
@@ -16,6 +17,8 @@ from backend.services.data_sessions import (
     matching_row_positions,
     update_data_session_frames,
 )
+from backend.services import workspace as persistent_workspace
+from backend.services.arex_agent.storage import StorageError
 from core.edicion_datos import (
     ResultadoEdicion,
     concatenar_columnas,
@@ -191,6 +194,53 @@ def _calculate_result(
     raise ValueError("La operación de edición no está disponible.")
 
 
+def replay_transformations(dataframe: pd.DataFrame, transformations: list[dict[str, Any]]) -> pd.DataFrame:
+    if not isinstance(transformations,list) or len(transformations)>256:
+        raise ValueError("La configuración de transformaciones no es válida.")
+    restored = dataframe.copy(deep=True)
+    for item in transformations:
+        if (not isinstance(item,dict) or not isinstance(item.get("operation"),str)
+                or not isinstance(item.get("parameters"),dict)):
+            raise ValueError("La configuración de transformaciones no es válida.")
+        restored = _calculate_result(restored,item["operation"],item["parameters"]).df
+    return restored
+
+
+def _persistent_reference(session: DataSession) -> dict[str, Any] | None:
+    origin = session.provenance or {}
+    drive = origin.get("drive") or {}
+    return origin.get("space") or (drive if drive.get("id") else None)
+
+
+def _persist_transformations(session: DataSession, transformations: list[dict[str, Any]]) -> None:
+    reference = _persistent_reference(session)
+    if not reference:
+        return
+    try:
+        if session.provenance.get("drive"):
+            from backend.services.drive_sources import save_recipe
+            save_recipe(session,transformations)
+            return
+        persistent_workspace.replace_transformations(
+            session.owner_id,session.company_id,reference["id"],reference["version"],transformations,
+        )
+    except StorageError as exc:
+        raise DataSessionError(exc.detail,exc.status_code) from None
+
+
+def _editor_snapshot(session: DataSession) -> tuple:
+    return (session.dataframe,session.original_dataframe,session.undo_dataframe,
+            deepcopy(session.edit_history),session.edit_version,deepcopy(session.provenance))
+
+
+def _restore_editor_snapshot(session: DataSession, snapshot: tuple) -> None:
+    dataframe,original,undo,history,version,provenance = snapshot
+    update_data_session_frames(session,dataframe,original,undo)
+    session.edit_history = history
+    session.edit_version = version
+    session.provenance = provenance
+
+
 def _response(
     session: DataSession,
     *,
@@ -241,6 +291,21 @@ def get_editor_state(
         return _response(session, search=search, page=page, page_size=page_size)
 
 
+_RECIPE_FIELDS = {
+    "separar_por_delimitador": "delimitador max_divisiones conservar_original columna nombres vacios_como_nulos",
+    "convertir_tipo": "separador_miles columna tipo_destino formato_fecha separador_decimal",
+    "concatenar_columnas": "nombre_nueva sobrescribir columnas separador omitir_vacios",
+    "eliminar_duplicados": "columnas conservar",
+    "limpiar_espacios": "columnas normalizar_repetidos",
+    "eliminar_filas_vacias": "",
+    "eliminar_columnas_vacias": "",
+    "reemplazar_valores": "columnas valor_anterior valor_nuevo",
+    "eliminar_columnas": "columnas",
+    "renombrar_columna": "nuevo_nombre sobrescribir columna",
+    "gestionar_nulos": "estrategia columnas valor_relleno",
+}
+
+
 def apply_editor_operation(
     dataset_id: str,
     owner_id: str,
@@ -253,7 +318,25 @@ def apply_editor_operation(
             raise DataEditorConflict("Los datos cambiaron en otra acción. Actualiza la vista antes de continuar.")
 
         result = _calculate_result(session.dataframe, operation, parameters)
-        return commit_editor_result(session, result)
+        snapshot = _editor_snapshot(session)
+        response = commit_editor_result(session, result)
+        reference = _persistent_reference(session)
+        if reference:
+            transformations = deepcopy((snapshot[5] or {}).get("transformations",[]))
+            if session.provenance.get("drive") or session.provenance.get("google_data"):
+                # Never persist unused input (e.g. sample rows) in an edit recipe.
+                allowed = _RECIPE_FIELDS[operation].split()
+                if parameters.get("confirmar") is True:
+                    allowed.append("confirmar")
+                parameters = {key: parameters[key] for key in allowed if key in parameters}
+            transformations.append({"operation":operation,"parameters":deepcopy(parameters)})
+            try:
+                _persist_transformations(session,transformations)
+            except Exception:
+                _restore_editor_snapshot(session,snapshot)
+                raise
+            session.provenance["transformations"] = transformations
+        return response
 
 
 def commit_editor_result(session, result):
@@ -286,10 +369,21 @@ def undo_editor_operation(
         if session.edit_version != expected_version:
             raise DataEditorConflict("Los datos cambiaron en otra acción. Actualiza la vista antes de continuar.")
         if session.undo_dataframe is not None and session.edit_history:
+            snapshot = _editor_snapshot(session)
             original = session.original_dataframe
+            transformations = deepcopy((snapshot[5] or {}).get("transformations",[]))
+            if transformations:
+                transformations.pop()
             update_data_session_frames(session, session.undo_dataframe, original, None)
             session.edit_history.pop()
             session.edit_version += 1
+            if _persistent_reference(session):
+                try:
+                    _persist_transformations(session,transformations)
+                except Exception:
+                    _restore_editor_snapshot(session,snapshot)
+                    raise
+                session.provenance["transformations"] = transformations
         return _response(session)
 
 
@@ -301,8 +395,16 @@ def reset_editor(
     with access_data_session(dataset_id, owner_id) as session:
         if session.edit_version != expected_version:
             raise DataEditorConflict("Los datos cambiaron en otra acción. Actualiza la vista antes de continuar.")
+        snapshot = _editor_snapshot(session)
         original = session.original_dataframe if session.original_dataframe is not None else session.dataframe
         update_data_session_frames(session, original, original, None)
         session.edit_history.clear()
         session.edit_version += 1
+        if _persistent_reference(session):
+            try:
+                _persist_transformations(session,[])
+            except Exception:
+                _restore_editor_snapshot(session,snapshot)
+                raise
+            session.provenance["transformations"] = []
         return _response(session)

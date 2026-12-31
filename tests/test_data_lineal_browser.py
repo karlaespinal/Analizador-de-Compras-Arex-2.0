@@ -88,7 +88,7 @@ def test_excel_restore_replace_and_cleanup(monkeypatch):
             page.reload()
             mount()
             page.get_by_role("heading", name=name).wait_for()
-            page.get_by_role("button", name="Limpiar", exact=True).wait_for()
+            page.get_by_role("button", name="Limpiar sesión temporal", exact=True).wait_for()
         assert page.evaluate("""async () => {
           const {setActiveCompanyId} = await import('/js/services/active-company.js')
           const {setDatasetOwner, getActiveDataset} = await import('/js/services/active-dataset.js')
@@ -108,11 +108,11 @@ def test_excel_restore_replace_and_cleanup(monkeypatch):
         page.get_by_text("Tienes 1 fuente", exact=False).wait_for()
         assert other not in store._sessions
         block_delete = True
-        page.get_by_role("button", name="Limpiar", exact=True).click()
+        page.get_by_role("button", name="Limpiar sesión temporal", exact=True).click()
         page.get_by_text("No se pudo confirmar", exact=False).wait_for()
         assert len(store._sessions) == 1
         block_delete = False
-        page.get_by_role("button", name="Limpiar", exact=True).click()
+        page.get_by_role("button", name="Limpiar sesión temporal", exact=True).click()
         page.get_by_text("Sin archivo cargado", exact=True).wait_for()
         assert not store._sessions
         lose_response = True
@@ -124,7 +124,7 @@ def test_excel_restore_replace_and_cleanup(monkeypatch):
         page.get_by_role("alert").wait_for()
         page.get_by_text("Importación sin confirmar", exact=True).wait_for()
         assert len(store._sessions) == 1
-        page.get_by_role("button", name="Limpiar", exact=True).click()
+        page.get_by_role("button", name="Limpiar sesión temporal", exact=True).click()
         page.get_by_text("El servidor confirmó", exact=False).wait_for()
         assert not store._sessions
         lose_response = False

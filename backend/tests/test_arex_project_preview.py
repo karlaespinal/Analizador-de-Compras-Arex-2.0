@@ -281,6 +281,13 @@ def project_browser(qa, *, allow_copy=False, include_writes=False):
         elif url.path == "/api/v1/arex/configuration":
             route.fulfill(json={"configured": False})
         elif url.path.startswith("/api/"):
+            # Opening a project now asks the local API to prepare its model and profile.
+            if (request.method == "POST" and url.path.startswith("/api/v1/consolidation/projects/")
+                    and url.path.endswith(("/model/auto-build", "/profile", "/analytics/auto-report"))):
+                response = client.post(url.path + ("?" + url.query if url.query else ""), content=request.post_data_buffer,
+                                       headers={"Content-Type": "application/json"})
+                assert response.is_success
+                return route.fulfill(status=response.status_code, json=response.json())
             if request.method == "POST" and url.path.endswith("/analytics/measures/approve"):
                 response = client.request(
                     request.method, url.path + ("?" + url.query if url.query else ""),
@@ -366,14 +373,18 @@ def project_browser(qa, *, allow_copy=False, include_writes=False):
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.route("**/*", local)
         page.goto("http://localhost/#/consolidacion-datos")
-        page.evaluate("""async owner => {
-            const {setDatasetOwner} = await import('/js/services/active-dataset.js')
-            const {renderConsolidation} = await import('/js/modules/consolidation.js')
-            const {renderArexChat} = await import('/js/modules/arex-chat.js')
-            setDatasetOwner(owner)
-            renderConsolidation(document.querySelector('main'), 'test')
-            renderArexChat(document.querySelector('aside'), 'test', owner)
-        }""", user["id"])
+        # Wait for the initial model revision before typing into the project chat.
+        with page.expect_response("**/analytics/auto-report") as report:
+            page.evaluate("""async owner => {
+              const {setDatasetOwner} = await import('/js/services/active-dataset.js')
+              const {renderConsolidation} = await import('/js/modules/consolidation.js')
+              const {renderArexChat} = await import('/js/modules/arex-chat.js')
+              setDatasetOwner(owner)
+              renderConsolidation(document.querySelector('main'), 'test')
+              renderArexChat(document.querySelector('aside'), 'test', owner)
+            }""", user["id"])
+        assert report.value.ok
+        report.value.finished()
         try:
             yield (page, requests, writes) if include_writes else (page, requests)
         finally:
@@ -393,7 +404,8 @@ def test_browser_button_and_chat_use_same_project(qa):
         page.get_by_label("Mensaje para Arex").fill("Ventas netas por familia")
         page.locator(".arex-native-send").click()
         page.locator("aside .arex-project-evidence tfoot").wait_for()
-        assert requests[0] == requests[1] and requests[0]["project"] == second
+        assert requests[0] == requests[1]
+        assert requests[0]["project"] == {**second, "revision": second["revision"] + 1}
         assert requests[0]["conversation_id"]
         # Dobles de entrada, transcripción y síntesis. No se abre un micrófono ni se genera audio.
         page.evaluate("""() => {
@@ -511,7 +523,8 @@ def test_browser_renders_semantic_query_table(qa):
 
         page.get_by_label("Mensaje para Arex").fill("Prueba KPI")
         page.locator(".arex-native-send").click()
-        latest = page.locator("aside .arex-semantic-query").last
+        # The previous result also has metrics while the second stream is pending.
+        latest = page.locator("aside .arex-semantic-query").nth(1)
         latest.locator(".arex-semantic-metrics").wait_for()
         assert latest.locator(".arex-semantic-chart").count() == 0
         assert "125" in latest.locator(".arex-semantic-metrics").inner_text()

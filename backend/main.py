@@ -13,10 +13,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from backend.api.routes.arex import router as arex_router
+from backend.api.routes.legal import router as legal_router
 from backend.api.routes.companies import router as companies_router
 from backend.api.routes.consolidation import router as consolidation_router
 from backend.api.routes.dashboard import router as dashboard_router
 from backend.api.routes.data import router as data_router
+from backend.api.routes.workspace import router as workspace_router
+from backend.api.routes.drive import router as drive_router
+from backend.api.routes.connectors import router as connectors_router, callback_router
 from backend.api.routes.forecasting import router as forecasting_router
 from backend.security import get_current_user
 from backend.api.routes.privacy import router as privacy_router
@@ -93,6 +97,9 @@ def create_app() -> FastAPI:
     async def correlate_private_requests(request, call_next):
         if not request.url.path.startswith("/api/v1/") or request.url.path == "/api/v1/health":
             return await call_next(request)
+        if request.url.path.rstrip("/") == "/api/v1/integrations/google/callback":
+            request.state.google_query = request.query_params
+            request.scope["query_string"] = b""
         ref = uuid4().hex
         token = request_id.set(ref)
         trace_token = request_trace.bind(ref)
@@ -115,6 +122,8 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request, exc):
+        if request.url.path.startswith(("/api/v1/drive", "/api/v1/integrations/google", "/api/v1/connectors")):
+            return JSONResponse({"detail": "Revisa la selección y los parámetros de Google Drive."}, status_code=422)
         if request.url.path.startswith("/api/v1/privacy/"):
             return JSONResponse({"detail": "Solicitud de privacidad no válida."}, status_code=422)
         if request.url.path.startswith("/api/v1/arex/"):
@@ -135,12 +144,15 @@ def create_app() -> FastAPI:
             allow_headers=["*"],
             expose_headers=["X-AREX-Request-ID", "X-AREX-Privacy", "Content-Disposition"],
         )
+    if (FRONTEND_DIR / "legal" / "pagina.html").is_file():
+        app.include_router(legal_router)
     app.include_router(health_router, prefix="/api/v1")
     app.include_router(privacy_router, prefix="/api/v1")
+    app.include_router(callback_router, prefix="/api/v1")
     business = [Depends(get_current_user)]
     for router in (
-        arex_router, consolidation_router, model_registry_router, integration_router, data_router, dashboard_router, forecasting_router,
-        live_router, projected_router, reports_router, sellers_router,
+        arex_router, consolidation_router, model_registry_router, integration_router, data_router, workspace_router, dashboard_router, forecasting_router,
+        live_router, projected_router, reports_router, sellers_router, drive_router, connectors_router,
     ):
         app.include_router(router, prefix="/api/v1", dependencies=[*business, Depends(bind_dataset_scope)])
     for router in (related_tables_router, preferences_router, companies_router):

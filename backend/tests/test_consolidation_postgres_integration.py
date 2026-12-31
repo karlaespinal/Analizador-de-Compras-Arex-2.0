@@ -24,7 +24,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _test_context() -> tuple[str, str, str]:
+def _test_context() -> tuple[str, str, str, str]:
     if not os.getenv("AREX_AGENT_DATABASE_URL", "").strip():
         pytest.fail("AREX_AGENT_DATABASE_URL no está configurado para la integración PostgreSQL.")
     if not storage.enabled():
@@ -33,21 +33,21 @@ def _test_context() -> tuple[str, str, str]:
     try:
         owner_id = str(UUID(os.environ["AREX_CONSOLIDATION_TEST_OWNER_ID"]))
         company_id = str(UUID(os.environ["AREX_CONSOLIDATION_TEST_COMPANY_ID"]))
+        other_owner = str(UUID(os.environ["AREX_CONSOLIDATION_TEST_OTHER_OWNER_ID"]))
         other_company_id = str(UUID(os.environ["AREX_CONSOLIDATION_TEST_OTHER_COMPANY_ID"]))
     except (KeyError, ValueError):
         pytest.fail(
-            "Configura OWNER_ID y dos COMPANY_ID de prueba; el mismo usuario debe tener acceso de escritura "
-            "a ambas empresas.",
+            "Configura dos cuentas con permiso de escritura, cada una en su propia empresa.",
             pytrace=False,
         )
-    if company_id == other_company_id:
-        pytest.fail("Las dos empresas de prueba deben ser distintas.", pytrace=False)
-    return owner_id, company_id, other_company_id
+    if company_id == other_company_id or owner_id == other_owner:
+        pytest.fail("Usa dos empresas y dos cuentas distintas.", pytrace=False)
+    return owner_id, company_id, other_owner, other_company_id
 
 
 @pytest.mark.postgres_integration
 def test_postgres_role_rls_cold_recovery_and_company_isolation() -> None:
-    owner_id, company_id, other_company_id = _test_context()
+    owner_id, company_id, other_owner, other_company_id = _test_context()
     project_id = None
 
     with postgres_storage.connection() as db:
@@ -95,14 +95,14 @@ def test_postgres_role_rls_cold_recovery_and_company_isolation() -> None:
                 assert policy.endswith("_read") and command == "SELECT"
                 assert with_check is None
 
-    def assert_runtime_context(company: str) -> None:
+    def assert_runtime_context(company: str, account: str) -> None:
         expected_scope = f"company:{company}"
-        with postgres_storage.transaction(owner_id, company) as (db, scope):
+        with postgres_storage.transaction(account, company) as (db, scope):
             assert scope == expected_scope
             actor, active_scope, access_level = db.execute(
                 "select arex_agent.actor(), arex_agent.scope(), arex_agent.access_level()"
             ).fetchone()
-            assert str(actor) == owner_id
+            assert str(actor) == account
             assert active_scope == expected_scope
             assert access_level in {"admin_empresa", "analista"}
             assert db.execute("select current_user").fetchone()[0] == "arex_agent_runtime"
@@ -117,9 +117,9 @@ def test_postgres_role_rls_cold_recovery_and_company_isolation() -> None:
                         (f"arex_agent.{table}", privilege),
                     ).fetchone()[0]
 
-    assert_runtime_context(company_id)
-    assert_runtime_context(other_company_id)
-    assert_runtime_context(company_id)
+    assert_runtime_context(company_id, owner_id)
+    assert_runtime_context(other_company_id, other_owner)
+    assert_runtime_context(company_id, owner_id)
 
     project = projects.create_project(owner_id, company_id, "PostgreSQL integration", "synthetic test data")
     project_id = project["project_id"]
@@ -193,7 +193,7 @@ def test_postgres_role_rls_cold_recovery_and_company_isolation() -> None:
             )
         assert conflict.value.status_code == 409
         with pytest.raises(indicator_drafts.IndicatorDraftError) as isolation:
-            indicator_drafts.list_indicator_drafts(owner_id, other_company_id, project_id, 8)
+            indicator_drafts.list_indicator_drafts(other_owner, other_company_id, project_id, 8)
         assert isolation.value.status_code == 404
         indicator_drafts.delete_indicator_draft(owner_id, company_id, project_id, draft["draft_id"], 2)
         assert indicator_drafts.list_indicator_drafts(owner_id, company_id, project_id, 8)["items"] == []
@@ -301,9 +301,9 @@ def test_postgres_role_rls_cold_recovery_and_company_isolation() -> None:
         recovered_relationships = projects.list_project_relationships(project_id, owner_id, company_id)
         assert recovered_relationships == [relationship]
 
-        assert storage.load_project(project_id, owner_id, other_company_id) is None
+        assert storage.load_project(project_id, other_owner, other_company_id) is None
         assert project_id not in {
-            item["project_id"] for item in projects.list_projects(owner_id, other_company_id)
+            item["project_id"] for item in projects.list_projects(other_owner, other_company_id)
         }
     finally:
         if project_id:
@@ -324,7 +324,7 @@ def test_postgres_role_rls_cold_recovery_and_company_isolation() -> None:
 
 @pytest.mark.postgres_integration
 def test_postgres_phase41_pipeline_graph_atomicity_and_snapshot_integrity(monkeypatch) -> None:
-    owner_id, company_id, other_company_id = _test_context()
+    owner_id, company_id, other_owner, other_company_id = _test_context()
     project_id = None
     execution_ids: list[str] = []
     source_ids: dict[str, str] = {}
@@ -670,14 +670,14 @@ def test_postgres_phase41_pipeline_graph_atomicity_and_snapshot_integrity(monkey
             sales_pipeline_id, purchases_pipeline_id,
         }
         assert projects.list_project_relationships(project_id, owner_id, company_id) == relationships
-        with postgres_storage.transaction(owner_id, other_company_id) as (db, _):
+        with postgres_storage.transaction(other_owner, other_company_id) as (db, _):
             assert db.execute(
                 "select count(*) from arex_agent.consolidation_projects where id=%s", (project_id,),
             ).fetchone()[0] == 0
             assert db.execute(
                 "select count(*) from arex_agent.consolidation_sources where project_id=%s", (project_id,),
             ).fetchone()[0] == 0
-        assert storage.load_project(project_id, owner_id, other_company_id) is None
+        assert storage.load_project(project_id, other_owner, other_company_id) is None
     finally:
         with executions._lock:
             for execution_id in execution_ids:
@@ -699,7 +699,7 @@ def test_postgres_phase41_pipeline_graph_atomicity_and_snapshot_integrity(monkey
 
 @pytest.mark.postgres_integration
 def test_postgres_semantic_catalog_revision_and_cold_recovery() -> None:
-    owner_id, company_id, other_company_id = _test_context()
+    owner_id, company_id, other_owner, other_company_id = _test_context()
     project_id = None
     try:
         project = projects.create_project(owner_id, company_id, "Fase 5 catálogo analítico", "Persistencia sintética del catálogo")
@@ -777,7 +777,7 @@ def test_postgres_semantic_catalog_revision_and_cold_recovery() -> None:
         )
         assert recovered_result["records"] == first_result["records"]
         assert recovered_result["totals"] == first_result["totals"]
-        assert storage.load_project(project_id, owner_id, other_company_id) is None
+        assert storage.load_project(project_id, other_owner, other_company_id) is None
     finally:
         if project_id:
             with projects._lock:

@@ -8,12 +8,15 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from backend.schemas.health import HealthResponse
 
 router = APIRouter(tags=["sistema"])
+space_startup = None
 
 
 @router.get("/health", response_model=HealthResponse)
 def health_check(response: Response) -> HealthResponse:
     """Indica que el proceso API responde; no prueba conexiones externas."""
     response.headers["X-AREX-Data-Protocol"] = "import-v2"
+    if space_startup:
+        response.headers["X-AREX-Space-Startup"] = space_startup
     return HealthResponse(status="ok", service="arex-api", version="0.1.0")
 
 

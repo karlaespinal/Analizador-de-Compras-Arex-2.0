@@ -11,7 +11,11 @@ import { disposeConfigurations, renderConfigurations } from './configurations.js
 import { disposeConsolidation, renderConsolidation } from './consolidation.js?v=20261220-phase61-mdm'
 import { disposeCompanies, renderCompanies } from './companies.js?v=20261229-isolated'
 
+import { renderSpace, renderStorage } from './workspace.js'
+
 const modules = new Map([
+  ['mi-espacio', { render: renderSpace }],
+  ['almacenamiento', { render: renderStorage }],
   ['datos-lineal', { render: renderDataLineal, dispose: disposeDataLineal }],
   ['consolidacion-datos', { render: renderConsolidation, dispose: disposeConsolidation }],
   ['edicion-datos', { render: renderDataEditor, dispose: disposeDataEditor }],
@@ -34,5 +38,5 @@ export function renderNativeModule(route, container, context) {
 }
 
 export function disposeNativeModule(route) {
-  modules.get(route)?.dispose()
+  modules.get(route)?.dispose?.()
 }

@@ -189,8 +189,10 @@ def test_direction_single_one_to_one_and_repetitions():
 def test_browser_approval_opens_editable_model(qa):
     user, client = qa
     origin = setup_project(user["id"], None, *composite())
-    baseline = projects.get_model_registry_project_snapshot(origin["project_id"], user["id"], None)
     with project_browser(qa, allow_copy=True) as (page, requests):
+        # Opening the project builds its initial model before any assistant action.
+        baseline = projects.get_model_registry_project_snapshot(origin["project_id"], user["id"], None)
+        assert baseline["revision"] == origin["revision"] + 1
         page.get_by_role("button", name="Analizar con AREX").click()
         page.get_by_role("button", name="Preparar modelo de ventas").click()
         page.get_by_role("button", name="Ver plan y resultado").click()
@@ -209,6 +211,11 @@ def test_browser_approval_opens_editable_model(qa):
         page.get_by_role("button", name="Guardar modelo", exact=True).click()
         page.get_by_text("Modelo guardado en el borrador temporal", exact=False).wait_for()
         assert not projects._projects[copy].model["tables"][0]["expanded"]
-        selector.select_option(origin["project_id"])
-        page.locator(".modeler-table-card").first.wait_for(state="detached")
+        # Both projects have cards. Verify the old DOM was replaced and the original reopened.
+        copied_card = page.locator(".modeler-table-card").first.element_handle()
+        with page.expect_response(f"**/projects/{origin['project_id']}/sources") as sources:
+            selector.select_option(origin["project_id"])
+        assert sources.value.ok
+        page.wait_for_function("card => !card.isConnected", arg=copied_card)
+        assert selector.input_value() == origin["project_id"]
         assert projects.get_model_registry_project_snapshot(origin["project_id"], user["id"], None) == baseline

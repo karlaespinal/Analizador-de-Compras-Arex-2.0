@@ -6,11 +6,15 @@ from core.carga import columnas_pronostico
 from core.forecasting import (
     MEDIA_MOVIL_PONDERADA,
     MEDIA_MOVIL_SIMPLE,
+    NAIVE,
+    PROMEDIO_HISTORICO,
+    SEASONAL_NAIVE,
     SUAVIZAMIENTO_EXPONENCIAL,
     CROSTON,
     HOLT,
     HOLT_WINTERS,
     SBA,
+    TSB,
     construir_serie_agrupada,
     construir_serie_producto,
     calcular_pronostico,
@@ -58,6 +62,18 @@ class PruebasForecasting(unittest.TestCase):
         self.assertEqual(resultado["predicciones"], [70.0 / 3.0, 70.0 / 3.0])
         self.assertEqual(resultado["ponderaciones"], [1 / 6, 2 / 6, 3 / 6])
 
+    def test_modelos_de_referencia_y_estacionalidad_con_dos_ciclos(self):
+        serie = pd.Series([1, 2, 3, 4])
+        promedio = calcular_pronostico(serie, PROMEDIO_HISTORICO, horizonte=3)
+        naive = calcular_pronostico(serie, NAIVE, horizonte=3)
+
+        self.assertEqual(promedio["predicciones"], [2.5, 2.5, 2.5])
+        self.assertEqual(naive["predicciones"], [4.0, 4.0, 4.0])
+        with self.assertRaisesRegex(ValueError, "24 periodos"):
+            calcular_pronostico(pd.Series(range(12)), SEASONAL_NAIVE)
+        seasonal = calcular_pronostico(pd.Series(range(1, 25)), SEASONAL_NAIVE, horizonte=3)
+        self.assertEqual(seasonal["predicciones"], [13.0, 14.0, 15.0])
+
     def test_backtesting_temporal_calcula_error_sin_adelantar_informacion(self):
         resultado = evaluar_metodo(pd.Series([10.0] * 6), MEDIA_MOVIL_SIMPLE, ventana=3)
 
@@ -74,6 +90,8 @@ class PruebasForecasting(unittest.TestCase):
         self.assertEqual(resultado["mae"], 2.0)
         self.assertEqual(resultado["wape"], 40.0)
         self.assertEqual(resultado["bias"], -40.0)
+        self.assertAlmostEqual(resultado["rmse"], 2.0)
+        self.assertAlmostEqual(resultado["mase"], 2.0)
 
     def test_backtesting_limita_el_costo_a_los_doce_origenes_mas_recientes(self):
         resultado = evaluar_metodo(pd.Series(range(1, 101)), MEDIA_MOVIL_SIMPLE, ventana=3)
@@ -193,10 +211,34 @@ class PruebasForecasting(unittest.TestCase):
         self.assertGreaterEqual(sum(modelo["disponible"] for modelo in comparacion["resultados"]), 2)
         self.assertEqual(resumen["comportamiento"], "Demanda creciente")
 
+    def test_comparacion_automatica_valida_tres_horizontes_temporales(self):
+        comparacion = comparar_modelos(pd.Series([2, 3, 4, 5, 6, 8, 9, 10, 13, 16, 20, 26]))
+        evaluados = [modelo for modelo in comparacion["resultados"] if modelo["disponible"]]
+
+        self.assertGreaterEqual(len(evaluados), 2)
+        for modelo in evaluados:
+            self.assertEqual(set(modelo["horizon_metrics"]), {"1", "2", "3"})
+            self.assertTrue(all(item["validaciones"] >= 3 for item in modelo["horizon_metrics"].values()))
+            self.assertIsNotNone(modelo["rmse"])
+            self.assertIsNotNone(modelo["mase"])
+
     def test_demanda_intermitente_se_identifica_por_periodos_sin_venta(self):
-        resumen = resumir_estadisticas(pd.Series([0, 0, 5, 0, 0, 0, 8, 0]))
+        serie = pd.Series([0, 0, 5, 0, 0, 0, 8, 0])
+        resumen = resumir_estadisticas(serie)
 
         self.assertEqual(resumen["comportamiento"], "Demanda intermitente")
+        resultado_tsb = calcular_pronostico(serie, TSB, horizonte=3)
+        self.assertEqual(len(resultado_tsb["predicciones"]), 3)
+        self.assertGreater(resultado_tsb["predicciones"][0], 0)
+        self.assertEqual(len(set(resultado_tsb["predicciones"])), 1)
+
+    def test_resumen_detecta_pico_atipico_y_resume_ventanas_recientes(self):
+        resumen = resumir_estadisticas(pd.Series([10, 11, 10, 11, 10, 11, 10, 11, 10, 11, 10, 49]))
+
+        self.assertEqual(resumen["indices_atipicos"], [11])
+        self.assertEqual(resumen["meses_sin_ventas"], 0)
+        self.assertAlmostEqual(resumen["mediana_mensual"], 10.5)
+        self.assertAlmostEqual(resumen["promedio_ultimos_3"], 70 / 3)
 
     def test_no_declara_ganador_cuando_varios_modelos_empatan_con_ventas_cero(self):
         comparacion = comparar_modelos(pd.Series([0.0] * 12))

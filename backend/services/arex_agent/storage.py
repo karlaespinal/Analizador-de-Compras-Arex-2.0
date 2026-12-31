@@ -116,7 +116,7 @@ def transaction(owner, company, *, exclusive=False):
         elif code == "57014":
             message = "PostgreSQL canceló la operación. Revisa el tiempo de ejecución."
         elif code in {"42P01", "42703", "42883", "3F000"}:
-            message = "El esquema de AREX no es compatible con esta operación. Revisa las migraciones."
+            message = "Esta función no está disponible temporalmente. Si el problema continúa, comunica la referencia a soporte."
         elif stage == "connect" or (code or "").startswith("08"):
             message = "No se pudo establecer o mantener la conexión con PostgreSQL."
         else:

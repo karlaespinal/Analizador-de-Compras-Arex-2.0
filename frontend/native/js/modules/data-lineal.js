@@ -1,3 +1,5 @@
+import { saveControls, spacePicker } from './workspace.js'
+import { driveInfo, drivePanel, refreshDrive, commitDrive, releaseCandidate } from './google-drive.js'
 import { bindAgent, unbindAgent } from '../services/agent.js'
 import { button, dataTable, element, feedback, field, selectInput, textInput } from '../core/dom.js'
 import { clearActiveAnalysis, clearActiveDataset, getActiveDataset, getDatasetOwner, setActiveDataset } from '../services/active-dataset.js'
@@ -470,7 +472,10 @@ function renderSources(card, container, current) {
     if (!active) row.append(button('Abrir fuente', 'data-native-button data-native-button--outline', () => {
       void openExistingSource(container, source.dataset_id)
     }, { disabled: current.busy || current.hydrating }))
-    if (source.provenance) row.append(element('small', 'data-native-privacy', `Modelo ${source.provenance.model_name} · v${source.provenance.model_version}`))
+    if (source.provenance?.space) row.append(element('small', 'data-native-privacy', 'Mi Espacio · V' + source.provenance.space.version))
+    else if (source.provenance?.drive) row.append(element('small', 'data-native-privacy', driveInfo(source)))
+    else if (source.provenance?.google_data) row.append(element('small', 'data-native-privacy', 'Resultado derivado de Google'))
+    else if (source.provenance) row.append(element('small', 'data-native-privacy', `Modelo ${source.provenance.model_name} · v${source.provenance.model_version}`))
     panel.append(row)
   }
 }
@@ -607,7 +612,7 @@ function renderUpload(container) {
   const card = element('section', 'data-native-card')
   const cardHeading = element('div', 'data-native-card-heading')
   cardHeading.append(element('span', 'data-native-icon', '⇧'), element('div'))
-  cardHeading.lastChild.append(element('h2', '', 'Importar archivo'), element('p', '', 'CSV, XLSX o XLSM · máximo 20 MB · tratamiento temporal'))
+  cardHeading.lastChild.append(element('h2', '', 'Importar nuevo archivo'), element('p', '', 'CSV, XLSX o XLSM · máximo 20 MB · tratamiento temporal'))
   const form = document.createElement('form')
   form.className = 'data-native-upload-form'
   const fileLabel = element('label', `data-native-file${current.file ? ' data-native-file--selected' : ''}`)
@@ -642,12 +647,16 @@ function renderUpload(container) {
   headerControl.addEventListener('input', () => { state.headerRow = Math.max(1, Math.min(50, Number(headerControl.value) || 1)) })
   options.append(field('Fila de encabezado', headerControl))
   const actions = element('div', 'data-native-actions')
-  if (current.file || current.dataset) actions.append(button('Limpiar', 'data-native-button data-native-button--subtle', () => { void clearFile(container) }, { disabled: current.busy }))
+  if (current.file || current.dataset) actions.append(button('Limpiar sesión temporal', 'data-native-button data-native-button--subtle', () => { void clearFile(container) }, { disabled: current.busy }))
   actions.append(button(current.busy ? 'Procesando…' : current.dataset ? 'Actualizar vista previa' : 'Analizar archivo', 'data-native-button', null, { type: 'submit', disabled: current.busy || current.hydrating || !current.file }))
   options.append(actions)
   form.append(fileLabel, options)
   form.addEventListener('submit', (event) => { void submitFile(container, event) })
   card.append(cardHeading, form)
+  if (current.dataset && !current.hydrating && !current.busy) {
+    saveControls(card, current.accessToken, current.dataset, null,
+      current.fileDatasetId === current.dataset.dataset_id ? current.file : null, actions)
+  }
   renderPublishedModelPicker(card, container, current)
   if (current.error) card.append(feedback('error', current.error))
   else if (current.notice) card.append(feedback('success', current.notice))
@@ -679,6 +688,37 @@ function renderColumnMapping(container, dataset) {
   return details
 }
 
+async function updateDriveTable(container) {
+  const current = state
+  const previous = current.dataset
+  current.busy = true
+  current.error = current.notice = ''
+  current.queryController?.abort()
+  render(container)
+  let candidate
+  try {
+    candidate = await refreshDrive(current.accessToken, previous)
+    if (!inScope(current) || current.dataset !== previous) return
+    if (!candidate) { current.notice = 'La tabla ya está actualizada.'; return }
+    await commitDrive(current.accessToken, candidate)
+    if (!inScope(current) || current.dataset !== previous) return
+    current.dataset = candidate
+    setActiveDataset(candidate)
+    current.file = null
+    current.page = 1
+    current.search = ''
+    current.pageData = { records: candidate.preview.slice(0, PAGE_SIZE), total_rows: candidate.rows, page: 1,
+      page_size: PAGE_SIZE, total_pages: Math.ceil(candidate.rows / PAGE_SIZE) }
+    current.notice = 'Fuente actualizada con las transformaciones guardadas.'
+  } catch (error) {
+    current.error = 'La tabla anterior se conserva. ' + error.message
+  } finally {
+    if (candidate && current.dataset !== candidate) releaseCandidate(current.accessToken, candidate)
+    current.busy = false
+    if (inScope(current)) render(container)
+  }
+}
+
 function renderPreview(container) {
   const current = state
   const dataset = current.dataset
@@ -707,7 +747,15 @@ function renderPreview(container) {
   if (dataset.selected_sheet) stats.append(element('span', '', `Hoja: ${dataset.selected_sheet}`))
   header.append(stats)
   card.append(header)
-  if (dataset.provenance) {
+  if (dataset.provenance?.space) {
+    card.append(feedback('info', 'Copia de trabajo de Mi Espacio · V' + dataset.provenance.space.version + '. Los cambios son temporales hasta que confirmes el guardado.'))
+  } else if (dataset.provenance?.drive) {
+    if (dataset.provenance.drive.id) card.append(button(current.busy ? 'Actualizando…' : 'Actualizar datos',
+      'data-native-button data-native-button--outline', () => updateDriveTable(container), { disabled: current.busy }))
+    card.append(feedback('info', driveInfo(dataset) + '. Las ediciones locales no cambian el original.'))
+  } else if (dataset.provenance?.google_data) {
+    card.append(feedback('info', 'Resultado derivado de Google · Copia de trabajo en AREX.'))
+  } else if (dataset.provenance) {
     card.append(feedback('info', `Origen publicado: ${dataset.provenance.model_name} · versión ${dataset.provenance.model_version} · snapshot ${dataset.provenance.snapshot_sha256}. Esta sesión es una copia derivada e independiente.`))
   }
 
@@ -764,6 +812,13 @@ function renderPreview(container) {
 
 function render(container) {
   container.replaceChildren(heading())
+  if (!state.busy && !state.hydrating) {
+    spacePicker(container, state.accessToken, 'Datos Lineal', copy => { void restoreActiveDataset(container, state.accessToken, copy) })
+    drivePanel(container, state.accessToken, 'Datos Lineal', copy => {
+      state.error = state.notice = state.search = ''
+      void restoreActiveDataset(container, state.accessToken, copy)
+    }, state.dataset)
+  }
   renderUpload(container)
   renderPreview(container)
 }

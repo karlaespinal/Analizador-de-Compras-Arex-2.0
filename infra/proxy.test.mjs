@@ -2,6 +2,28 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { environment, proxy } from './proxy.js'
 
+test('Google bindings are withheld by default and require the full production profile', () => {
+  const profile = {
+    GOOGLE_PROJECT_NUMBER: '1019604073392', GOOGLE_CLIENT_ID: '1019604073392-test.apps.googleusercontent.com',
+    GOOGLE_CLIENT_SECRET: 'test',
+    GOOGLE_PICKER_API_KEY: 'test', AREX_CONNECTOR_ENCRYPTION_KEYS: 'test',
+    GOOGLE_REDIRECT_URI: 'https://arexanalytics.com/api/v1/integrations/google/callback',
+    AREX_GOOGLE_CONNECTOR_ENABLED: 'true',
+  }
+  assert.deepEqual(environment(profile), profile)
+  for (const key of Object.keys(profile)) {
+    assert.deepEqual(environment({ ...profile, [key]: undefined }), {})
+  }
+  assert.deepEqual(environment({ ...profile, AREX_GOOGLE_CONNECTOR_ENABLED: 'false' }), {})
+  assert.deepEqual(environment({ ...profile, GOOGLE_REDIRECT_URI: 'http://localhost:8010' }), {})
+  assert.deepEqual(environment({ ...profile, GOOGLE_PROJECT_NUMBER: '123' }), {})
+  assert.deepEqual(environment({ ...profile, GOOGLE_PROJECT_NUMBER: '461995327043',
+    GOOGLE_CLIENT_ID: '461995327043-lab.apps.googleusercontent.com' }), {})
+  assert.deepEqual(environment({ ...profile, GOOGLE_PROJECT_NUMBER: '123456789013' }), {})
+  assert.deepEqual(environment({ ...profile, GOOGLE_PROJECT_NUMBER: '123456789012',
+    GOOGLE_CLIENT_ID: '123456789012-test.apps.googleusercontent.com' }), {})
+})
+
 test('only allowlisted strings reach the container', () => {
   assert.deepEqual(environment({SUPABASE_URL:'ok', SUPABASE_SERVICE_ROLE_KEY:'private',
     AREX_AGENT_DATABASE_URL:'postgresql://private', AREX_AGENT_REQUIRE_DATABASE:'1',

@@ -13,6 +13,7 @@ from backend.services.related_tables import (
     query_table_for_analysis,
 )
 from core.en_vivo import analizar_ventas, detectar_zona_compra, sugerir_campos_venta
+from core.carga import detectar_mapeo, normalizar
 
 MAX_SQL_ANALYSIS_ROWS = 5_000
 MAX_RESULT_ROWS = 100
@@ -79,7 +80,18 @@ def _sql_source(
 def analyze_live(request: LiveAnalysisRequest, owner_id: str) -> dict:
     """Ejecuta los cálculos heredados sobre una carga propia o una lectura SQL acotada."""
     if request.source_type == "dataset":
-        with access_data_session(request.dataset_id or "", owner_id):
+        with access_data_session(request.dataset_id or "", owner_id) as session:
+            if (session.provenance or {}).get("drive"):
+                roles = detectar_mapeo(list(session.dataframe.columns))
+                date = request.date_column or roles.get("fecha_venta")
+                quantity = request.quantity_column or roles.get("unidades_venta")
+                article = request.article_column or roles.get("codigo") or roles.get("descripcion")
+                if (not all((date, article, quantity)) or "ultima_venta" in normalizar(date)
+                        or quantity == roles.get("stock") or normalizar(quantity) in {"stock", "existencias"}):
+                    raise ValueError("Drive requiere ventas por operación con fecha, artículo y cantidad vendida. "
+                                     "El stock y la fecha de última venta no representan transacciones.")
+                request = request.model_copy(update={"date_column": date, "article_column": article,
+                                                     "quantity_column": quantity})
             return _analyze_live(request, owner_id)
     return _analyze_live(request, owner_id)
 

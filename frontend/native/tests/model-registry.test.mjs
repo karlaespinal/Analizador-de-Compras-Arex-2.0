@@ -66,7 +66,7 @@ test('La selección activa de Datos Lineal conserva procedencia de modelo y vers
     getItem: (key) => store.get(key) ?? null,
     setItem: (key, value) => store.set(key, value),
     removeItem: (key) => store.delete(key),
-  } }
+  }, dispatchEvent: () => true }
   try {
     setDatasetOwner('model-registry-test-user')
     const selected = setActiveDataset({

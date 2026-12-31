@@ -52,12 +52,20 @@ def test_company_routes_are_registered_on_public_application() -> None:
 
 
 
-def test_private_browser_profiles_are_not_static_assets():
-    from backend.main import FRONTEND_DIR
-    client = TestClient(public_app)
+def test_private_browser_profiles_are_not_static_assets(tmp_path, monkeypatch):
+    from backend import main
+
+    # Exercise the allowlist without relying on a developer's configuration or browser data.
+    (tmp_path / "index.html").write_text("<html></html>", encoding="utf-8")
+    (tmp_path / "config.js").write_bytes((main.FRONTEND_DIR / "config.example.js").read_bytes())
+    profile = tmp_path / "tests/.smoke-chrome-profile-phase41/Default"
+    profile.mkdir(parents=True)
+    (profile / "Preferences").write_text("{}", encoding="utf-8")
+    (tmp_path / "tests/private.mjs").write_text("export {}", encoding="utf-8")
+    monkeypatch.setattr(main, "FRONTEND_DIR", tmp_path)
+    client = TestClient(main.create_app())
     assert client.get("/config.js").status_code == 200
-    for path in (FRONTEND_DIR / "tests").glob("*.mjs"):
-        assert client.get("/tests/" + path.name).status_code == 404
+    assert client.get("/tests/private.mjs").status_code == 404
     assert client.get("/tests/.smoke-chrome-profile-phase41/Default/Preferences").status_code == 404
     denied = client.get("/api/v1/consolidation/projects")
     assert denied.status_code == 401

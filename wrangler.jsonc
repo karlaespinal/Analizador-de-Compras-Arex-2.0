@@ -5,6 +5,7 @@
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
   "preview_urls": false,
+  "r2_buckets": [{ "binding": "SPACE_BUCKET", "bucket_name": "arex-data-storage" }],
   "containers": [{
     "class_name": "ArexContainer",
     "scheduling_policy": "durable_object",
@@ -18,6 +19,11 @@
     "ArexContainer": { "type": "durable-object", "storage": "sqlite" }
   },
   "keep_vars": true,
+  "vars": {
+    "AREX_GOOGLE_CONNECTOR_ENABLED": "false",
+    "GOOGLE_PROJECT_NUMBER": "1019604073392",
+    "GOOGLE_REDIRECT_URI": "https://arexanalytics.com/api/v1/integrations/google/callback"
+  },
   "observability": {
     "enabled": true,
     "logs": { "enabled": true, "invocation_logs": false },

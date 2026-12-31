@@ -69,6 +69,8 @@ class ProjectedResultSession:
     input_columns: tuple = ()
     sales_columns: tuple = ()
     edit_version: int = 0
+    space_input: dict | None = None
+    google_data: bool = False
     source_dataset: str | None = None
     source_version: int | None = None
     config: dict | None = None

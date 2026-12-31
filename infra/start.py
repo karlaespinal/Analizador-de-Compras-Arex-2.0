@@ -4,6 +4,7 @@ import base64
 import json
 import logging
 import os
+from pathlib import Path
 import re
 
 import uvicorn
@@ -22,8 +23,29 @@ def public_config(url, key):
             role = None
         if role != "anon":
             raise ValueError("Expected a public Supabase key")
-    values = dict(apiBaseUrl="", supabaseUrl=url, supabaseAnonKey=key, authRedirectUrl="")
+    legal = (Path(__file__).resolve().parents[1] / "frontend/native/legal/pagina.html").is_file()
+    values = dict(apiBaseUrl="", supabaseUrl=url, supabaseAnonKey=key, authRedirectUrl="",
+                  legalDocuments=legal, googleConnector=os.getenv("AREX_GOOGLE_CONNECTOR_ENABLED") == "true")
     return "window.AREX_CONFIG = Object.freeze(" + json.dumps(values) + ");"
+
+
+class GoogleCallbackScheme:
+    """Private container only. The Worker strips any client-provided attestation."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["path"] == "/api/v1/integrations/google/callback":
+            from starlette.datastructures import Headers
+            headers = Headers(scope=scope)
+            if (scope["method"] != "GET" or headers.getlist("host") != ["arexanalytics.com"]
+                    or headers.getlist("x-arex-google-callback") != ["https"]):
+                return await Response(status_code=400, headers={
+                    "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"
+                })(scope, receive, send)
+            scope = {**scope, "scheme": "https"}
+        return await self.app(scope, receive, send)
 
 
 class ApiConcurrency:
@@ -49,6 +71,8 @@ def install_frontend(app, directory, url, key):
     # Deliver validated public settings with the document, before any module imports.
     script = public_config(url, key)
     template = (directory / "index.html").read_text(encoding="utf-8")
+    if not (directory / "legal/pagina.html").is_file():
+        template = re.sub(r'<!-- legal:start -->.*?<!-- legal:end -->', '', template, flags=re.S)
     tag = '<script src="./config.js"></script>'
     if template.count(tag) != 1:
         raise RuntimeError("Expected one public configuration script in index.html")
@@ -67,6 +91,31 @@ def install_frontend(app, directory, url, key):
         app.router.routes.insert(0, APIRoute(path, handler, methods=["GET", "HEAD"], include_in_schema=False))
 
 
+def check_space_startup():
+    """One read-only probe per container. A failure leaves other modules available."""
+    from uuid import uuid4
+    from backend.api.routes import health
+    from backend.services.arex_agent.storage import connection
+    from backend.services.space_objects import BoundObjects, PREFIX
+
+    if os.getenv("AREX_SPACE_STORE") != "binding":
+        return
+    try:
+        BoundObjects().request("HEAD", PREFIX + str(uuid4()) + ".table")
+        with connection() as db:
+            db.execute("set transaction read only")
+            db.execute("set local role arex_agent_runtime")
+            db.execute("set local statement_timeout='5s'")
+            db.execute("select * from arex_space.sources s join arex_space.versions v on s.id=v.source_id limit 0")
+            db.execute("select * from arex_space.active_sources limit 0")
+            if db.execute("select count(*) from arex_space.settings").fetchone() != (1,):
+                raise RuntimeError("Missing settings")
+        health.space_startup = "ready"
+    except Exception as exc:
+        health.space_startup = "unavailable"
+        logging.warning("space startup check failed: %s", type(exc).__name__)
+
+
 if __name__ == "__main__":
     metrics_logger = logging.getLogger("backend.services.data_sessions")
     metrics_logger.setLevel(logging.INFO)
@@ -74,6 +123,7 @@ if __name__ == "__main__":
         metrics_logger.addHandler(logging.StreamHandler())
     metrics_logger.propagate = False
     from backend.main import FRONTEND_DIR, app
+    check_space_startup()
 
     install_frontend(app, FRONTEND_DIR, os.getenv("SUPABASE_URL", "").rstrip("/"),
                      os.getenv("SUPABASE_ANON_KEY", ""))
@@ -81,6 +131,7 @@ if __name__ == "__main__":
     if limit < 1:
         raise ValueError("AREX_CONCURRENCY must be positive")
     app.add_middleware(ApiConcurrency, limit=limit)
+    app.add_middleware(GoogleCallbackScheme)
     # Uvicorn also counts idle keep-alive connections and parallel CSS/JS downloads.
     uvicorn.run(app, host="0.0.0.0", port=8080, workers=1, proxy_headers=False,
                 limit_concurrency=limit + 128,

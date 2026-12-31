@@ -79,6 +79,7 @@ class ConsolidationProject:
     version: int = 0
     model_revision: int = 0
     working_plan_id: str | None = None
+    active_readers: int = 0
     model: dict = field(default_factory=lambda: {"tables": [], "viewport": {"x": 0, "y": 0, "zoom": 1}})
     pipelines: OrderedDict[str, dict] = field(default_factory=OrderedDict)
     quality_rules: list[dict] = field(default_factory=list)
@@ -110,7 +111,13 @@ def _project_memory(project: ConsolidationProject) -> int:
 def _remove_expired(now: float) -> int:
     expired = [
         key for key, project in _projects.items()
-        if project.storage_mode == "temporary" and project.expires_at <= now
+        if project.expires_at <= now and not project.active_readers
+        and (project.storage_mode == "temporary" or (
+            project.version > 0 and not any(
+                (item.get("last_execution") or {}).get("status") in {"pending", "running", "cancellation_requested"}
+                for item in project.pipelines.values()
+            )
+        ))
     ]
     for key in expired:
         _projects.pop(key, None)
@@ -131,8 +138,8 @@ def _get_project_locked(project_id: str, owner_id: str, company_id: str | None) 
             _projects[project_id] = project
     if not project or project.owner_id != owner_id or project.company_id != company_id:
         raise ConsolidationError("Proyecto no disponible.")
-    if project.storage_mode == "temporary":
-        project.expires_at = monotonic() + PROJECT_TTL_SECONDS
+    # Mutations commit or roll back synchronously under _lock. Eviction only drops the cache.
+    project.expires_at = monotonic() + PROJECT_TTL_SECONDS
     _projects.move_to_end(project_id)
     return project
 
@@ -197,7 +204,7 @@ def _load_persistent_project(project_id: str, owner_id: str, company_id: str | N
         description=metadata.get("description", ""),
         created_at=metadata["created_at"],
         updated_at=metadata["updated_at"],
-        expires_at=float("inf"),
+        expires_at=monotonic() + PROJECT_TTL_SECONDS,
         storage_mode="persistent",
         version=saved["revision"],
         model_revision=saved["revision"],
@@ -288,7 +295,7 @@ def persist_project(project_id: str, owner_id: str, company_id: str | None) -> d
         project.storage_mode = "persistent"
         project.version = revision
         project.model_revision = revision
-        project.expires_at = float("inf")
+        project.expires_at = monotonic() + PROJECT_TTL_SECONDS
         return _project_payload(project)
 
 
@@ -355,7 +362,8 @@ def open_working_copy(
 
 def _check_project_capacity(owner_id: str) -> None:
     owned = sum(p.owner_id == owner_id and p.storage_mode == "temporary" for p in _projects.values())
-    if len(_projects) >= MAX_PROJECTS or owned >= MAX_PROJECTS_PER_USER:
+    temporary = sum(p.storage_mode == "temporary" for p in _projects.values())
+    if temporary >= MAX_PROJECTS or owned >= MAX_PROJECTS_PER_USER:
         raise ConsolidationError("Se alcanzó el límite de proyectos temporales. Elimina uno e inténtalo de nuevo.", 503)
 
 
@@ -599,6 +607,8 @@ def list_data_lineal_sources(owner_id: str, company_id: str | None) -> list[dict
     for metadata in list_data_sessions(owner_id):
         try:
             with access_data_session(metadata["dataset_id"], owner_id, company_id=company_id) as session:
+                if (session.provenance or {}).get("google_data") or (session.provenance or {}).get("drive"):
+                    continue
                 dataframe = session.dataframe
                 sources.append({
                     "dataset_id": session.dataset_id,
@@ -628,6 +638,8 @@ def add_data_lineal_source(
         raise ConsolidationError(exc.detail, exc.status_code) from exc
     if session.company_id != company_id:
         raise ConsolidationError("La fuente no está disponible en este contexto empresarial.")
+    if (session.provenance or {}).get("google_data") or (session.provenance or {}).get("drive"):
+        raise ConsolidationError("Esta fuente de Google requiere trazabilidad antes de incorporarla a Consolidación.",403)
     dataframe = session.dataframe
     if version == "original" and session.original_dataframe is not None:
         dataframe = session.original_dataframe
@@ -805,23 +817,29 @@ def access_source(
         source = project.sources.get(source_id)
         if source is None:
             raise ConsolidationError("Fuente no disponible.")
-    if source.dataframe is not None:
-        yield source, source.dataframe
-    elif source.source_kind == "data-lineal":
-        try:
-            with access_data_session(source.dataset_id or "", owner_id, company_id=company_id) as session:
-                if session.edit_version != source.dataset_version:
-                    raise ConsolidationError(
-                        "La fuente de Datos Lineal cambió desde que se importó. Vuelve a agregarla para actualizarla.", 409,
-                    )
-                dataframe = session.dataframe
-                if source.version == "original" and session.original_dataframe is not None:
-                    dataframe = session.original_dataframe
-                yield source, dataframe
-        except DataSessionError as exc:
-            raise ConsolidationError(exc.detail, exc.status_code) from exc
-    else:
-        raise ConsolidationError("La fuente temporal ya no está disponible.")
+        project.active_readers += 1
+    try:
+        if source.dataframe is not None:
+            yield source, source.dataframe
+        elif source.source_kind == "data-lineal":
+            try:
+                with access_data_session(source.dataset_id or "", owner_id, company_id=company_id) as session:
+                    if session.edit_version != source.dataset_version:
+                        raise ConsolidationError(
+                            "La fuente de Datos Lineal cambió desde que se importó. Vuelve a agregarla para actualizarla.", 409,
+                        )
+                    dataframe = session.dataframe
+                    if source.version == "original" and session.original_dataframe is not None:
+                        dataframe = session.original_dataframe
+                    yield source, dataframe
+            except DataSessionError as exc:
+                raise ConsolidationError(exc.detail, exc.status_code) from exc
+        else:
+            raise ConsolidationError("La fuente temporal ya no está disponible.")
+    finally:
+        with _lock:
+            project.active_readers -= 1
+            project.expires_at = monotonic() + PROJECT_TTL_SECONDS
 
 
 def store_relationships(

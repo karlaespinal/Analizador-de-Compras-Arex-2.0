@@ -1,4 +1,5 @@
 import pandas as pd
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -165,8 +166,9 @@ def test_search_and_family_forecast_deduplicate_product_codes() -> None:
     assert payload["horizon"] == 1
     assert payload["kpis"]["ventas_12_periodos"] == 234
     assert payload["kpis"]["pronostico_proximo_mes"] == 33
-    assert payload["kpis"]["demanda_60_dias"] == 66
-    assert payload["kpis"]["demanda_90_dias"] == 99
+    assert payload["kpis"]["demanda_30_dias"] == 33
+    assert payload["kpis"]["demanda_60_dias"] is None
+    assert payload["kpis"]["demanda_90_dias"] is None
     assert payload["kpis"]["mae_validacion"] is not None
     assert payload["kpis"]["precision_wape"] is not None
     assert payload["kpis"]["forecast_bias"] is not None
@@ -177,12 +179,106 @@ def test_search_and_family_forecast_deduplicate_product_codes() -> None:
     assert payload["history"][-1]["forecast"] == 30
     assert payload["history"][-1]["difference"] == -6
     assert any("filas repetidas" in warning for warning in payload["warnings"])
+    assert analysis_two_periods.json()["kpis"]["demanda_60_dias"] == sum(
+        point["value"] for point in analysis_two_periods.json()["forecast"]
+    )
     assert code_analysis.status_code == 200, code_analysis.text
     assert code_analysis.json()["product_count"] == 1
     assert code_analysis.json()["history"][0]["value"] == 101
     assert brand_analysis.status_code == 200, brand_analysis.text
     assert brand_analysis.json()["product_count"] == 2
     assert brand_analysis.json()["history"][0]["value"] == 3
+
+
+def test_three_month_forecast_kpis_diagnostics_and_intervals_match_api_vector() -> None:
+    owner_id = "forecast-three-month-user"
+    app.dependency_overrides[get_current_user] = lambda: {"id": owner_id, "email": "forecast@example.com"}
+    dataset_id = create_data_session(owner_id, "ventas-crecientes.csv", _product_frame().iloc[[0]])
+    try:
+        response = TestClient(app).post(
+            "/api/v1/dashboard/forecast",
+            json={
+                "dataset_id": dataset_id,
+                "mapping": _forecast_mapping(),
+                "level": "codigo",
+                "selection": "A-1",
+                "method": "holt",
+                "horizon": 3,
+            },
+        )
+    finally:
+        delete_data_session(dataset_id, owner_id)
+        app.dependency_overrides.pop(get_current_user, None)
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    values = [point["value"] for point in payload["forecast"]]
+    assert len(values) == 3
+    assert len(set(values)) == 3
+    assert payload["kpis"]["pronostico_proximo_mes"] == values[0]
+    assert payload["kpis"]["pronostico_segundo_mes"] == values[1]
+    assert payload["kpis"]["pronostico_tercer_mes"] == values[2]
+    assert payload["kpis"]["demanda_30_dias"] == values[0]
+    assert payload["kpis"]["demanda_60_dias"] == sum(values[:2])
+    assert payload["kpis"]["demanda_90_dias"] == sum(values)
+    assert [point["value"] for point in payload["cumulative_forecast"]] == [values[0], sum(values[:2]), sum(values)]
+    selected_vector = next(item["values"] for item in payload["model_forecasts"] if item["method_id"] == "holt")
+    assert selected_vector == values
+    assert payload["selected_method"] == "holt"
+    assert payload["diagnostic"]["historical_trend"] == payload["statistics"]["direccion"]
+    assert payload["reliability"]["level"] in {"Alta", "Media", "Baja", "Insuficiente"}
+    assert payload["methods"][0]["horizon_metrics"].keys() == {"1", "2", "3"}
+    assert all(point["lower_80"] is not None for point in payload["forecast"])
+    assert all(point["lower_95"] is None for point in payload["forecast"])
+
+
+def test_rep064_uses_source_order_and_discloses_its_statistical_fallback() -> None:
+    owner_id = "forecast-rep064-user"
+    app.dependency_overrides[get_current_user] = lambda: {"id": owner_id, "email": "forecast@example.com"}
+    monthly_m1_to_m12 = [49, 2, 1, 8, 12, 11, 25, 9, 21, 0, 6, 0]
+    row = {"SKU": "REP-064", "Descripción": "Filtro de aceite Kia", "Familia": "Motor", "Marca": "Kia"}
+    row.update({f"M.{month}": monthly_m1_to_m12[month - 1] for month in range(1, 13)})
+    dataset_id = create_data_session(owner_id, "inventario-rep064.xlsx", pd.DataFrame([row]))
+    try:
+        response = TestClient(app).post(
+            "/api/v1/dashboard/forecast",
+            json={
+                "dataset_id": dataset_id,
+                "mapping": _forecast_mapping(),
+                "level": "codigo",
+                "selection": "REP-064",
+                "method": "auto",
+                "horizon": 3,
+            },
+        )
+    finally:
+        delete_data_session(dataset_id, owner_id)
+        app.dependency_overrides.pop(get_current_user, None)
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert [point["value"] for point in payload["history"]] == [0, 6, 0, 21, 9, 25, 11, 12, 8, 1, 2, 49]
+    assert payload["history"][0]["period"] == "M.12"
+    assert payload["history"][-1]["period"] == "M.1"
+    assert payload["kpis"]["ventas_12_periodos"] == 144
+    assert payload["kpis"]["variacion_ultimo_periodo"] == 2350
+    assert payload["statistics"]["comportamiento"] == "Demanda irregular"
+    assert payload["statistics"]["indices_atipicos"] == [11]
+    assert payload["fallback_used"] is True
+    assert payload["selected_method"] == "sma"
+    assert "Empate" in payload["fallback_reason"]
+    assert [point["value"] for point in payload["forecast"]] == [12, 12, 12]
+    assert payload["kpis"]["demanda_30_dias"] == 12
+    assert payload["kpis"]["demanda_60_dias"] == 24
+    assert payload["kpis"]["demanda_90_dias"] == 36
+    assert [point["value"] for point in payload["cumulative_forecast"]] == [12, 24, 36]
+    assert payload["reliability"]["level"] == "Baja"
+    sma_metrics = next(method["horizon_metrics"] for method in payload["methods"] if method["method_id"] == "sma")
+    assert sma_metrics["1"]["mae"] == pytest.approx(11.2203864)
+    assert sma_metrics["1"]["wape"] == pytest.approx(73.1764331)
+    assert sma_metrics["1"]["bias"] == pytest.approx(-45.6079951)
+    assert sma_metrics["2"]["wape"] == pytest.approx(77.4284358)
+    assert sma_metrics["3"]["wape"] == pytest.approx(84.0557025)
 
 
 def test_forecast_does_not_impute_missing_months() -> None:

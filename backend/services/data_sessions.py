@@ -85,7 +85,9 @@ class DataSession:
     pending_delete: bool = False
     import_id: str | None = None
     import_digest: bytes | None = None
+    original_hash: bytes | None = None
     provenance: dict | None = None
+    drive_pending: dict | None = field(default=None, repr=False)
     operation_lock: RLock = field(default_factory=RLock, repr=False, compare=False)
 
 
@@ -300,8 +302,9 @@ def _plan_evictions(
 def create_data_session(
     owner_id: str, filename: str, dataframe: pd.DataFrame, company_id: str | None = None,
     *, replace_dataset_id: str | None = None,
-    import_id: str | None = None, import_digest: bytes | None = None,
-    provenance: dict | None = None,
+    import_id: str | None = None, import_digest: bytes | None = None, original_hash: bytes | None = None,
+    provenance: dict | None = None, allow_eviction: bool = True,
+    original_frame: pd.DataFrame | None = None, drive_pending: dict | None = None,
 ) -> str:
     """Commit a validated upload under a new ID, crediting only its own previous source."""
     authorize = _scope.get()
@@ -313,6 +316,10 @@ def create_data_session(
             f"La fuente ocupa más de {MAX_DATASET_MEMORY_BYTES // MIB} MiB al procesarse. Reduce filas o columnas.", 413,
         )
 
+    if original_frame is not None:
+        memory_bytes = _session_memory_bytes(dataframe,original_frame,None)
+        if memory_bytes > MAX_EDIT_SESSION_MEMORY_BYTES:
+            raise DataSessionError("La fuente y sus transformaciones superan el límite de memoria.",413)
     with _lock:
         expired = _purge_expired_locked(monotonic())
         if expired:
@@ -347,14 +354,15 @@ def create_data_session(
             company_id,
             added_count=1,
             added_memory=memory_bytes,
-            protected_ids=set(),
+            protected_ids=set() if allow_eviction else set(_sessions),
         )
         dataset_id = str(uuid4())
         session = DataSession(
-            import_id=import_id, import_digest=import_digest,
+            import_id=import_id, import_digest=import_digest, original_hash=original_hash,
             dataset_id=dataset_id, owner_id=owner_id, company_id=company_id,
             filename=filename, dataframe=dataframe, memory_bytes=memory_bytes,
             provenance=provenance.copy() if provenance else None,
+            original_dataframe=original_frame, drive_pending=drive_pending,
         )
         _sessions[dataset_id] = session
         for victim in victims:
@@ -379,7 +387,7 @@ def list_data_sessions(owner_id: str) -> list[dict]:
              "memory_bytes": item.memory_bytes, "idle_seconds": int(monotonic() - item.last_used),
              **({"provenance": item.provenance.copy()} if item.provenance else {})}
             for item in _sessions.values()
-            if not item.pending_delete and _matches(item, owner_id, company, enforce_company=authorize is not None)
+            if not item.pending_delete and not item.drive_pending and _matches(item, owner_id, company, enforce_company=authorize is not None)
         ]
 
 
@@ -547,7 +555,7 @@ def update_data_session_frames(
             session.company_id,
             added_count=0,
             added_memory=0,
-            protected_ids={session.dataset_id},
+            protected_ids=set(_sessions) if (session.provenance or {}).get("google_data") else {session.dataset_id},
             updated_session=session,
             updated_memory=memory_bytes,
         )

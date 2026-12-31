@@ -1,3 +1,5 @@
+import { googleIntegration } from './google-drive.js'
+import { legalSettings } from '../components/legal-links.js'
 import { button, element, feedback, field, selectInput, textInput } from '../core/dom.js'
 import { getActiveDataset } from '../services/active-dataset.js'
 import { getActiveCompanyId, setActiveCompanyId } from '../services/active-company.js'
@@ -681,6 +683,8 @@ function render(container) {
   const header = element('header', 'data-native-heading')
   header.append(element('p', 'data-native-eyebrow', 'AREX 2.0 · CONFIGURACIÓN DE ANÁLISIS'), element('h1', '', 'Configuraciones'), element('p', '', 'Personaliza la apariencia y ajusta parámetros de Proyectado y conexiones de bases de datos.'))
   container.append(header)
+  if (!current.loading) googleIntegration(container, current.accessToken)
+  container.append(legalSettings())
   container.append(renderArexProviders(current.accessToken))
   container.append(renderAppearanceSettings(current, container))
 

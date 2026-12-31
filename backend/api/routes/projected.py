@@ -213,7 +213,7 @@ def calculate(
         if request.company_id:
             verify_projected_company(current_user, request.company_id)
         calculation = calculate_projected(request, current_user["id"])
-        if request.company_id:
+        if request.company_id and not calculation.get("google_data"):
             try:
                 record_projected_run(current_user, request.company_id, calculation)
             except ProjectedSettingsError as exc:

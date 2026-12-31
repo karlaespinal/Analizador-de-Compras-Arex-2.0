@@ -22,6 +22,11 @@
 .native-field select, .native-field input { width: 100%; min-height: 34px; padding: 0 9px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface); color: var(--text); font: inherit; font-size: 0.642857rem; }
 .native-field input:disabled, .native-field select:disabled { opacity: .55; }
 .data-native-actions { display: flex; flex: 1; justify-content: flex-end; gap: 8px; }
+.data-native-upload-form .data-native-options { flex-wrap: wrap; }
+.data-native-upload-form .data-native-actions { flex: 1 1 max-content; flex-wrap: wrap; max-width: 100%; }
+@media (max-width: 480px) {
+  .data-native-upload-form .data-native-actions .data-native-button { flex: 1 1 100%; }
+}
 .data-native-button { display: inline-flex; min-height: 34px; align-items: center; justify-content: center; padding: 0 11px; border: 1px solid var(--accent); border-radius: 7px; background: var(--accent); color: #fff; font-size: 0.642857rem; font-weight: 700; cursor: pointer; }
 .data-native-button:hover:not(:disabled) { background: var(--accent-dark); }
 .data-native-button--subtle, .data-native-button--outline { border-color: var(--line-strong); background: var(--surface); color: var(--muted-strong); }
