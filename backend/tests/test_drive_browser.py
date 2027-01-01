@@ -26,6 +26,7 @@ def test_native_drive():
     styles = re.findall(r'<link rel="stylesheet" href="./css/[^"]+">', (ROOT/"index.html").read_text("utf-8"))
     html = '<html><head>' + ''.join(styles) + '</head><body><main></main></body></html>'
     config = dict(origin=ORIGIN, connected=False, sources=[], client_id="client", project="123", picker_key="public")
+    consent = []
     source = dict(id="link", name="Libro", sheet="Ventas", version="1", selection="A1:C2", header_row=1,
                   refresh_minutes=5, checked_at="2026-01-01")
     data = dict(dataset_id="data", filename="Libro", columns=["Fecha","SKU","Cantidad"], rows=1, version=0,
@@ -65,8 +66,11 @@ def test_native_drive():
         if path == "drive":
             return route.fulfill(json=config)
         if path == "integrations/google/status":
+            if config.get("restricted"):
+                return route.fulfill(json={"enabled":False,"status":"disabled"})
             return route.fulfill(json=dict(enabled=True,origin=ORIGIN,status="connected" if config["connected"] else "available"))
         if path == "integrations/google/connect":
+            consent.append(request.headers.get("x-arex-google-consent"))
             return route.fulfill(json=dict(authorization_url="https://accounts.google.com/lab"))
         if path == "integrations/google/finish":
             config["connected"]=True
@@ -118,6 +122,7 @@ def test_native_drive():
             document.querySelector('main').replaceWith(main)
             mod['render'+name](main,'demo')
           }
+          window.AREX_CONFIG={googleConnector:false,googleOwnerPilot:true,legalDocuments:true}
           const {googleIntegration}=await import('/js/modules/google-drive.js')
           googleIntegration(document.querySelector('main'),'demo')
         }""")
@@ -130,6 +135,11 @@ def test_native_drive():
             page.locator(".drive-panel[open]").wait_for()
 
         click("Conectar cuenta")
+        page.get_by_role("dialog").wait_for()
+        click("Cancelar")
+        assert not consent and not config["connected"] and len(page.context.pages) == 1
+        click("Conectar cuenta")
+        click("Continuar con Google")
         try:
             page.get_by_role("button",name="Reconectar").wait_for()
         except playwright.TimeoutError:
@@ -175,6 +185,18 @@ def test_native_drive():
         assert writes[-1]["dashboard"]["tab"] == "resumen"
         click("Actualizar datos")
         page.get_by_text("Se conservan los últimos indicadores válidos.",exact=False).wait_for()
+        assert consent == ["drive-read-v1"]
         assert "short-token" not in page.evaluate("JSON.stringify([localStorage,sessionStorage])")
+        config["restricted"]=True
+        with page.expect_response(lambda r: r.url.endswith("/google/status")):
+            page.evaluate("""async () => {
+              const mod=await import('/js/modules/google-drive.js')
+              const main=document.createElement('main')
+              document.querySelector('main').replaceWith(main)
+              mod.googleIntegration(main,'other')
+              mod.drivePanel(main,'other','Datos Lineal',()=>{})
+            }""")
+        assert not page.locator(".drive-settings").is_visible()
+        assert not page.locator(".drive-panel").is_visible()
         assert not errors
         browser.close()

@@ -66,15 +66,24 @@ export function renderAuthView(root, { mode, configured, callbackError, clientEr
 
   const storyCopy = element('div', 'auth-story-content')
   storyCopy.append(
-    element('span', 'auth-eyebrow', 'INTELIGENCIA PARA COMPRAR MEJOR'),
+    element('span', 'auth-eyebrow', 'ANÁLISIS Y PLANIFICACIÓN DE COMPRAS'),
     element('h1', '', ''),
-    element('p', '', 'Un espacio seguro para analizar compras, inventario y abastecimiento de tu empresa.'),
+    element('p', '', 'AREX Intelligence reúne tus ventas, compras e inventarios. Analiza indicadores, estima la demanda y planifica cuánto comprar y cuándo hacerlo.'),
   )
   const headline = storyCopy.querySelector('h1')
-  headline.append(document.createTextNode('Claridad en tus datos.'))
+  headline.append(document.createTextNode('Tu inventario hoy.'))
   headline.append(document.createElement('br'))
-  headline.append(element('span', '', 'Confianza en cada decisión.'))
-  story.append(brand, storyCopy, element('div', 'auth-story-footer', 'Acceso gestionado de forma segura por Supabase Auth'))
+  headline.append(element('span', '', 'Tus próximas compras.'))
+  const external = element('div', 'auth-external')
+  const label = element('strong', '', 'Google Drive y Google Sheets')
+  label.append(element('small', '', 'Piloto privado'))
+  external.append(label, element('p', '', 'En el piloto puedes seleccionar archivos para analizarlos y actualizar tus indicadores. AREX solo lee los originales. Puedes retirar el acceso en Integraciones.'))
+  storyCopy.append(external)
+  const footer = element('div', 'auth-story-footer')
+  const support = element('a', '', 'soporte@arexanalytics.com')
+  support.href = 'mailto:soporte@arexanalytics.com'
+  footer.append(support)
+  story.append(brand, storyCopy, footer)
   const decorationOne = element('div', 'auth-decoration auth-decoration--one')
   const decorationTwo = element('div', 'auth-decoration auth-decoration--two')
   decorationOne.setAttribute('aria-hidden', 'true')

@@ -1,3 +1,13 @@
+.drive-settings[hidden], .drive-panel[hidden] { display:none !important; }
+.drive-consent {
+  box-sizing:border-box; width:min(35rem,calc(100vw - 2rem)); max-height:88dvh; margin:auto;
+  border:1px solid var(--line); border-radius:18px; padding:clamp(18px,4vw,30px);
+  background:var(--surface); color:var(--text); box-shadow:0 20px 80px #070d2544;
+}
+.drive-consent::backdrop { background:rgba(7,14,34,.68); }
+.drive-consent h2 { margin:0 0 1rem; font-size:1.23rem; }
+.drive-consent p { font-size:.9rem; line-height:1.55; margin:.8rem 0; }
+.drive-consent .space-row { margin-top:1.3rem; justify-content:flex-end; flex-wrap:wrap; }
 .drive-panel > summary { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
 .drive-heading::before, .drive-panel > summary::before { content:""; width:14px; height:13px; flex:none; background:conic-gradient(from 30deg, #fbbc04 0 33%, #4285f4 33% 66%, #34a853 66%); clip-path:polygon(33% 0,67% 0,100% 67%,82% 100%,17% 100%,0 67%,33% 0,33% 67%,67% 67%,50% 34%,33% 67%); }
 .drive-panel > summary::after { content:"＋"; margin-left:auto; color:var(--accent); }

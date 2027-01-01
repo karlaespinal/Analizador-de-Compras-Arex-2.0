@@ -12,7 +12,7 @@ const state = checkHistory(migrations, files, config,
   readFileSync('supabase/migrations/20261230000300_data_connectors.sql', 'utf8'))
 const python = process.env.AREX_PYTHON || (process.platform === 'win32' ? 'py' : 'python3')
 execFileSync(python, ['-B', '-m', 'infra.check_space'], { stdio: 'inherit', timeout: 30000 })
-if (config.vars?.AREX_GOOGLE_CONNECTOR_ENABLED !== 'false') {
+if (config.vars?.AREX_GOOGLE_CONNECTOR_ENABLED !== 'false' || config.vars?.AREX_GOOGLE_OWNER_PILOT === 'true') {
   execFileSync(python, ['-B', '-m', 'infra.check_space', '--connectors'], { stdio: 'inherit', timeout: 30000 })
 }
 console.log(state === 'current' ? `Supabase al día. ${files.length} migraciones verificadas.` :

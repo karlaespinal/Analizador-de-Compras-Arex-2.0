@@ -25,8 +25,8 @@ HEALTHCHECK --start-period=45s --interval=30s --timeout=5s --retries=3 \
  CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/v1/health', timeout=4).close()"]
 CMD ["python", "-m", "infra.start"]
 
-# Explicit local preview only. The release has no draft HTML in its layers.
+# Only the three approved public templates are allowed by .dockerignore.
 FROM service AS legal-preview
 COPY frontend/native/legal/ frontend/native/legal/
 
-FROM service AS release
+FROM legal-preview AS release

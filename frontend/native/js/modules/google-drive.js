@@ -12,15 +12,41 @@ const api = (token, path = '', method = 'GET', body) => requestApi('/api/v1/driv
   token, method, body, headers: { 'X-Requested-With': 'XMLHttpRequest' },
 })
 const auth = (token, path, method = 'GET') => requestApi('/api/v1/integrations/google/' + path, {
-  token, method, oauthCookie: true, headers: { 'X-Requested-With': 'XMLHttpRequest' },
+  token, method, oauthCookie: true, headers: {
+    'X-Requested-With': 'XMLHttpRequest',
+    ...(path === 'connect' ? { 'X-AREX-Google-Consent': 'drive-read-v1' } : {}),
+  },
 })
 const labels = { available: 'Disponible', disabled: 'Deshabilitado', connected: 'Conectado',
   expired: 'Autorización expirada', disconnected: 'Desconectado' }
 const timestamp = value => value && new Date(value).toLocaleString('es')
 
+function showConsent(card, valid, proceed) {
+  const dialog = el('dialog', 'drive-consent')
+  dialog.setAttribute('aria-labelledby', 'drive-consent-title')
+  const title = el('h2', 'drive-heading', 'Conectar Google Drive')
+  title.id = 'drive-consent-title'
+  const actions = row()
+  actions.append(action('Cancelar', () => dialog.close()), action('Continuar con Google', () => {
+    dialog.close()
+    if (valid()) void proceed()
+  }, true))
+  dialog.append(title,
+    el('p', '', 'Elige los archivos de Drive o las hojas de cálculo que quieras analizar. El permiso de Google permite gestionar los archivos seleccionados. AREX solo los lee para preparar tablas, indicadores y proyecciones.'),
+    el('p', '', 'Google gestiona la autorización y el selector. AREX procesa los datos temporalmente en Cloudflare y guarda la autorización cifrada en Supabase. Si vinculas una fuente, conserva su nombre, identificador, encabezados y reglas para actualizarla cuando lo pidas.'),
+    el('p', '', 'El asistente de IA no recibe estas tablas ni sus resultados. Puedes quitar los vínculos o desconectar Google desde Integraciones.'),
+    legalLinks('Privacidad de la integración'), actions)
+  dialog.addEventListener('close', () => dialog.remove(), { once: true })
+  card.append(dialog)
+  dialog.showModal()
+}
+
+const pilot = () => globalThis.AREX_CONFIG?.googleOwnerPilot === true
+
 export function googleIntegration(container, token) {
-  if (globalThis.AREX_CONFIG?.googleConnector === false) return
+  if (globalThis.AREX_CONFIG?.googleConnector === false && !pilot()) return
   const card = el('section', 'data-native-card space-panel drive-settings')
+  card.hidden = pilot()
   card.append(el('h2', '', 'Integraciones'), el('h3', 'drive-heading', 'Google Drive y Google Sheets'),
     note('Elige archivos de tu cuenta para analizarlos en AREX. El permiso de Google permite editar los archivos elegidos. AREX solo los lee.'))
   const status = el('div')
@@ -45,14 +71,16 @@ export function googleIntegration(container, token) {
     try {
       const info = await auth(token, 'status')
       if (!valid()) return
+      card.hidden = pilot() && !info.enabled
+      if (card.hidden) return
       show([labels[info.status], info.account_label, info.created_at && 'Conexión ' + timestamp(info.created_at),
         info.last_used_at && 'Último uso ' + timestamp(info.last_used_at)].filter(Boolean).join(' · '))
       if (!info.enabled) { status.append(note(' · En preparación. El administrador debe completar la configuración.')); return }
       if (info.origin !== location.origin) throw new Error('Usa el origen autorizado para la conexión.')
       const linked = ['connected', 'expired'].includes(info.status)
-      controls.append(action(linked ? 'Reconectar' : 'Conectar cuenta', connect, true))
+      controls.append(action(linked ? 'Reconectar' : 'Conectar cuenta', () => showConsent(card, valid, connect), true))
       if (linked) controls.append(action('Desconectar', async () => {
-        if (!confirm('¿Revocar el permiso de Google y quitar los vínculos de esta cuenta? Se conservan las copias y los originales.')) return
+        if (!confirm('¿Revocar el permiso y quitar los vínculos de esta cuenta? Los archivos originales permanecerán en Google.')) return
         controls.replaceChildren()
         show('Desconectando…')
         try {
@@ -180,7 +208,7 @@ export function driveInfo(source) {
 }
 
 export function drivePanel(container, token, destination, opened, active = null, options = {}) {
-  if (globalThis.AREX_CONFIG?.googleConnector === false) return
+  if (globalThis.AREX_CONFIG?.googleConnector === false && !pilot()) return
   const company = getActiveCompanyId()
   if (!company || !token) return
   const panel = el('details', 'company-panel space-panel drive-panel' + (options.library ? ' drive-panel--library' : ''))
@@ -206,6 +234,7 @@ export function drivePanel(container, token, destination, opened, active = null,
     const id = await pick(config, token, valid)
     if (id && valid()) choose(id, await api(token, '/inspect', 'POST', { file_id: id }))
   }), true), content)
+  panel.hidden = pilot()
   container.append(panel)
   let loading = false
   const valid = () => panel.isConnected && company === getActiveCompanyId()
@@ -335,5 +364,11 @@ export function drivePanel(container, token, destination, opened, active = null,
     }
   }
   panel.ontoggle = () => { if (panel.open) void run(load) }
-  if (options.library) panel.open = true
+  if (pilot()) {
+    void auth(token, 'status').then(info => {
+      if (!valid() || !info.enabled) return
+      panel.hidden = false
+      if (options.library) panel.open = true
+    }).catch(() => { panel.hidden = true })
+  } else if (options.library) panel.open = true
 }

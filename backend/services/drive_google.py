@@ -48,7 +48,9 @@ class Settings:
 
     @classmethod
     def load(cls):
-        if os.getenv("AREX_GOOGLE_CONNECTOR_ENABLED", "").strip().lower() != "true":
+        enabled = os.getenv("AREX_GOOGLE_CONNECTOR_ENABLED", "").strip().lower()
+        pilot = os.getenv("AREX_GOOGLE_OWNER_PILOT") == "true"
+        if not pilot and enabled != "true":
             return None
         client, secret, key, project, uri = (
             os.getenv("GOOGLE_" + name, "").strip() for name in
@@ -57,6 +59,9 @@ class Settings:
         origin = uri.removesuffix(CALLBACK)
         # The lab grant must never share its project-wide revocation with production.
         production = origin == "https://arexanalytics.com"
+        # No production-wide enablement in this release. Require a separate opt-in.
+        if production != pilot or (production and enabled != "false"):
+            return None
         expected_project = project == (PRODUCTION_PROJECT if production else LAB_PROJECT)
         if (not secret or not key or origin not in ORIGINS or uri != origin + CALLBACK
                 or not re.fullmatch(r"[1-9][0-9]{5,19}", project)

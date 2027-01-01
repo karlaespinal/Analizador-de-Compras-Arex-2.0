@@ -21,6 +21,7 @@
   "keep_vars": true,
   "vars": {
     "AREX_GOOGLE_CONNECTOR_ENABLED": "false",
+    "AREX_GOOGLE_OWNER_PILOT": "true",
     "GOOGLE_PROJECT_NUMBER": "1019604073392",
     "GOOGLE_REDIRECT_URI": "https://arexanalytics.com/api/v1/integrations/google/callback"
   },

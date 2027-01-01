@@ -17,6 +17,19 @@ def cursor(ctx, write=False):
             yield cur
 
 
+def allowed(ctx, config):
+    """Production requires both the pinned AREX owner and an active company membership."""
+    if config.project == google.LAB_PROJECT:
+        return True
+    if config.project != google.PRODUCTION_PROJECT:
+        return False
+    with cursor(ctx) as cur:
+        return cur.execute(
+            "select arex_space.admin() and arex_space.member(%s::uuid, %s::uuid) as permitted",
+            ctx,
+        ).fetchone()["permitted"] is True
+
+
 def catalog(ctx):
     with cursor(ctx) as cur:
         current = cur.execute("select id from connections where owner_id=%s and company_id=%s", ctx).fetchone()

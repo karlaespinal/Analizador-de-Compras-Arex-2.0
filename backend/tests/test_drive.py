@@ -17,7 +17,7 @@ from backend.security import get_current_user
 from backend.services import drive_google as g, drive_sources as links
 from backend.services.arex_agent.storage import StorageError
 from backend.services.data_sessions import delete_owner_data_sessions
-from backend.tests.space_lab import A, B, C, CO, OTHER, lab_dsn
+from backend.tests.space_lab import A, B, C, ADMIN, CO, OTHER, lab_dsn
 from backend.tests.test_projected import _request, _source
 
 ORIGIN = "http://localhost:8010"
@@ -49,6 +49,10 @@ def test_registry_and_origins(config, monkeypatch):
                 assert g.Settings.load() is None
                 env.setenv("GOOGLE_PROJECT_NUMBER", g.PRODUCTION_PROJECT)
                 env.setenv("GOOGLE_CLIENT_ID", g.PRODUCTION_PROJECT + "-test.apps.googleusercontent.com")
+                assert g.Settings.load() is None
+                env.setenv("AREX_GOOGLE_OWNER_PILOT", "true")
+                assert g.Settings.load() is None
+                env.setenv("AREX_GOOGLE_CONNECTOR_ENABLED", "false")
             assert REGISTRY["google"].settings().redirect == origin+g.CALLBACK
             env.setenv("GOOGLE_REDIRECT_URI", "https://arexanalytics.com"+g.CALLBACK
                        if origin.startswith("http://") else ORIGIN+g.CALLBACK)
@@ -98,14 +102,32 @@ def test_revocation_requires_confirmation(monkeypatch, status, error, accepted):
 
 def test_container_callback_requires_private_hop_attestation(lab, monkeypatch):
     from infra.start import GoogleCallbackScheme
-    client, _, _ = lab
+    client, user, _ = lab
     origin = "https://arexanalytics.com"
+    monkeypatch.setenv("AREX_GOOGLE_OWNER_PILOT", "true")
+    monkeypatch.setenv("AREX_GOOGLE_CONNECTOR_ENABLED", "false")
     monkeypatch.setenv("GOOGLE_PROJECT_NUMBER", g.PRODUCTION_PROJECT)
     monkeypatch.setenv("GOOGLE_CLIENT_ID", g.PRODUCTION_PROJECT + "-test.apps.googleusercontent.com")
     monkeypatch.setenv("GOOGLE_REDIRECT_URI", origin + g.CALLBACK)
     with TestClient(GoogleCallbackScheme(app), base_url=origin, headers={
-        "Origin": origin, "X-Requested-With": "XMLHttpRequest", "X-AREX-Company": CO
+        "Origin": origin, "X-Requested-With": "XMLHttpRequest", "X-AREX-Company": OTHER
     }) as browser:
+        for uid, company in [(A, CO), (C, OTHER), (ADMIN, CO)]:
+            user["id"] = uid
+            browser.headers["X-AREX-Company"] = company
+            status = browser.get(AUTH + "/status")
+            assert status.status_code == 403 or status.json() == {"enabled":False, "status":"disabled"}
+            registry = browser.get("/api/v1/connectors/providers")
+            assert registry.status_code == 403 or registry.json()[0]["enabled"] is False
+            assert browser.get(BASE).status_code == 403
+            for endpoint in ("connect","finish","picker-token","disconnect"):
+                assert browser.post(AUTH + "/" + endpoint, headers={"X-AREX-Google-Consent":"drive-read-v1"}).status_code == 403
+        user["id"] = ADMIN
+        browser.headers["X-AREX-Company"] = OTHER
+        assert browser.get(AUTH + "/status").json()["enabled"]
+        assert browser.get(BASE).status_code == 200
+        assert browser.post(AUTH + "/connect").status_code == 403
+        browser.headers["X-AREX-Google-Consent"] = "drive-read-v1"
         start = browser.post(AUTH + "/connect")
         query = parse_qs(urlsplit(start.json()["authorization_url"]).query)
         assert query["redirect_uri"] == [origin + g.CALLBACK]
@@ -342,6 +364,8 @@ def test_oauth_drive_flow_and_tenant_isolation(lab, monkeypatch):
         prod.setenv("GOOGLE_REDIRECT_URI", "https://arexanalytics.com" + g.CALLBACK)
         prod.setenv("GOOGLE_CLIENT_ID", g.PRODUCTION_PROJECT + "-test.apps.googleusercontent.com")
         prod.setenv("GOOGLE_PROJECT_NUMBER", g.PRODUCTION_PROJECT)
+        prod.setenv("AREX_GOOGLE_OWNER_PILOT", "true")
+        prod.setenv("AREX_GOOGLE_CONNECTOR_ENABLED", "false")
         assert g.Settings.load().project == g.PRODUCTION_PROJECT
         assert store(dataset_id=dataset, google_copy_authorized=True).status_code == 403
         assert store(result_id=result.json()["result_id"], google_copy_authorized=True).status_code == 403

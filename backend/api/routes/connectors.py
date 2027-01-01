@@ -40,21 +40,29 @@ def invalid():
 
 
 @router.get("/connectors/providers")
-def providers():
-    return [{"id":key,"name":item.name,"enabled":bool(item.settings())} for key,item in REGISTRY.items()]
+def providers(principal=Depends(scope)):
+    ctx = (principal[0]["id"], principal[1])
+    result = []
+    for key, item in REGISTRY.items():
+        config = item.settings()
+        enabled = bool(config) and (key != "google" or links.allowed(ctx, config))
+        result.append({"id": key, "name": item.name, "enabled": enabled})
+    return result
 
 
 @router.get(BASE+"/status")
 def status(principal=Depends(scope)):
     config = PROVIDER.settings()
-    if not config:
+    if not config or not links.allowed((principal[0]["id"], principal[1]), config):
         return {"enabled":False,"status":"disabled"}
     return {"enabled":True,"origin":config.origin,**PROVIDER.status((principal[0]["id"],principal[1]))}
 
 
 @router.post(BASE+"/connect",response_model=Authorization)
-def start(response: Response, principal=Depends(scope), auth=Depends(context)):
+def start(request: Request, response: Response, principal=Depends(scope), auth=Depends(context)):
     ctx, config = auth
+    if config.project == google.PRODUCTION_PROJECT and request.headers.get("x-arex-google-consent") != "drive-read-v1":
+        raise StorageError("Revisa el aviso de privacidad antes de continuar con Google.", 403)
     state = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(digest(verifier)).decode().rstrip("=")
@@ -88,7 +96,7 @@ def callback(request: Request):
     if not config or str(request.url).split("?")[0] != config.redirect:
         raise invalid()
     ctx,state = flow_cookie(request,config)
-    if params.getlist("state") != [state]:
+    if params.getlist("state") != [state] or not links.allowed(ctx, config):
         raise invalid()
     codes = params.getlist("code")
     denied = "error" in params

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>$title · AREX Intelligence</title>
+  <link rel="icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/css/base/tokens.css">
+  <link rel="stylesheet" href="/css/modules/legal.css">
+  <script src="/js/legal.js" defer></script>
+</head>
+<body class="legal-page" id="inicio">
+  <a href="#contenido" class="legal-skip">Saltar al documento</a>
+  <header class="legal-top">
+    <div class="legal-wrap">
+      <a href="/" class="legal-brand" aria-label="AREX Intelligence, inicio">
+        <span aria-hidden="true">A</span><strong>AREX<small>INTELLIGENCE</small></strong>
+      </a>
+      <div class="legal-tools">
+        <button type="button" id="tema" hidden>Cambiar tema</button>
+        <a class="legal-home" href="/"><span aria-hidden="true">←</span> Volver al inicio</a>
+      </div>
+    </div>
+  </header>
+  <main class="legal-wrap">
+    <div class="legal-intro">
+      <div class="legal-meta"><span>AREX Intelligence</span> Versión $version</div>
+      <h1>$title</h1>
+      <p>$summary</p>
+      <p class="legal-date">Última actualización · <time datetime="2027-01-01">1 de enero de 2027</time></p>
+    </div>
+    <div class="legal-grid">
+      <aside>
+        <nav aria-label="Índice del documento">
+          <details open>
+            <summary>En esta página</summary>
+            <ol>$links<li><a href="#contacto">Responsable y contacto</a></li></ol>
+          </details>
+        </nav>
+        <a class="legal-other" href="/$other">$other_title <span aria-hidden="true">→</span></a>
+      </aside>
+      <article id="contenido" tabindex="-1" aria-label="$title">
+        $body
+        <section class="legal-contact" id="contacto">
+          <h2>Responsable y contacto</h2>
+          <dl>
+            <dt>Nombre comercial</dt><dd>AREX Intelligence</dd>
+            <dt>Responsable legal</dt><dd>Luis Alfredo Espinal Pichardo</dd>
+            <dt>Ciudad y país de operación</dt><dd>Santo Domingo, República Dominicana</dd>
+            <dt>Sitio oficial</dt><dd>https://arexanalytics.com</dd>
+            <dt>Privacidad</dt><dd><a href="mailto:privacidad@arexanalytics.com">privacidad@arexanalytics.com</a></dd>
+            <dt>Soporte y reclamaciones</dt><dd><a href="mailto:soporte@arexanalytics.com">soporte@arexanalytics.com</a></dd>
+          </dl>
+        </section>
+      </article>
+    </div>
+  </main>
+  <footer class="legal-wrap">
+    <a href="/$other">$other_title</a>
+    <a href="#inicio">Volver arriba ↑</a>
+  </footer>
+</body>
+</html>

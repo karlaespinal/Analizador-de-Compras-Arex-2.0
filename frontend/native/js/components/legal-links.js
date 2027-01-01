@@ -19,7 +19,7 @@ export function legalSettings() {
   if (globalThis.AREX_CONFIG?.legalDocuments === false) return document.createDocumentFragment()
   const card = element('section', 'data-native-card space-panel legal-settings')
   card.append(element('h2', '', 'Legal y privacidad'),
-    element('p', 'space-note', 'Consulta los borradores de AREX Intelligence y cómo gestionar tus datos.'),
+    element('p', 'space-note', 'Consulta cómo utiliza AREX Intelligence tus datos y cómo ejercer tus derechos.'),
     legalLinks('Documentos de Configuraciones'))
   return card
 }

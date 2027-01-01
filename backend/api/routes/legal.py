@@ -10,8 +10,8 @@ from fastapi.responses import HTMLResponse
 router = APIRouter(include_in_schema=False)
 DIRECTORY = Path(__file__).resolve().parents[3] / "frontend" / "native" / "legal"
 DOCUMENTS = {
-    "privacidad": ("Política de privacidad", "Qué información usamos, para qué la necesitamos y cómo puedes controlarla.", "0.1"),
-    "terminos": ("Condiciones del servicio", "Cómo utilizar AREX, gestionar tu cuenta y tomar decisiones con los resultados del análisis.", "0.1"),
+    "privacidad": ("Política de privacidad", "Qué información usamos, para qué la necesitamos y cómo puedes controlarla.", "1.0"),
+    "terminos": ("Condiciones del servicio", "Cómo utilizar AREX, gestionar tu cuenta y tomar decisiones con los resultados del análisis.", "1.0"),
 }
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; "

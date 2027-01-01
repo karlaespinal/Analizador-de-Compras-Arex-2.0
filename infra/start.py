@@ -25,7 +25,8 @@ def public_config(url, key):
             raise ValueError("Expected a public Supabase key")
     legal = (Path(__file__).resolve().parents[1] / "frontend/native/legal/pagina.html").is_file()
     values = dict(apiBaseUrl="", supabaseUrl=url, supabaseAnonKey=key, authRedirectUrl="",
-                  legalDocuments=legal, googleConnector=os.getenv("AREX_GOOGLE_CONNECTOR_ENABLED") == "true")
+                  legalDocuments=legal, googleConnector=os.getenv("AREX_GOOGLE_CONNECTOR_ENABLED") == "true",
+                  googleOwnerPilot=os.getenv("AREX_GOOGLE_OWNER_PILOT") == "true")
     return "window.AREX_CONFIG = Object.freeze(" + json.dumps(values) + ");"
 
 

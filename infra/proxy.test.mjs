@@ -8,13 +8,14 @@ test('Google bindings are withheld by default and require the full production pr
     GOOGLE_CLIENT_SECRET: 'test',
     GOOGLE_PICKER_API_KEY: 'test', AREX_CONNECTOR_ENCRYPTION_KEYS: 'test',
     GOOGLE_REDIRECT_URI: 'https://arexanalytics.com/api/v1/integrations/google/callback',
-    AREX_GOOGLE_CONNECTOR_ENABLED: 'true',
+    AREX_GOOGLE_CONNECTOR_ENABLED: 'false', AREX_GOOGLE_OWNER_PILOT: 'true',
   }
   assert.deepEqual(environment(profile), profile)
   for (const key of Object.keys(profile)) {
     assert.deepEqual(environment({ ...profile, [key]: undefined }), {})
   }
-  assert.deepEqual(environment({ ...profile, AREX_GOOGLE_CONNECTOR_ENABLED: 'false' }), {})
+  assert.deepEqual(environment({ ...profile, AREX_GOOGLE_CONNECTOR_ENABLED: 'true' }), {})
+  assert.deepEqual(environment({ ...profile, AREX_GOOGLE_OWNER_PILOT: 'false' }), {})
   assert.deepEqual(environment({ ...profile, GOOGLE_REDIRECT_URI: 'http://localhost:8010' }), {})
   assert.deepEqual(environment({ ...profile, GOOGLE_PROJECT_NUMBER: '123' }), {})
   assert.deepEqual(environment({ ...profile, GOOGLE_PROJECT_NUMBER: '461995327043',

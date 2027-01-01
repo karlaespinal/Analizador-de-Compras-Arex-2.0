@@ -15,7 +15,7 @@ export function checkHistory(history, files, config, sql) {
   }
   const pending = history.filter(m => m.remote !== m.local)
   if (!pending.length) return 'current'
-  if (config.vars?.AREX_GOOGLE_CONNECTOR_ENABLED !== 'false' ||
+  if (config.vars?.AREX_GOOGLE_CONNECTOR_ENABLED !== 'false' || config.vars?.AREX_GOOGLE_OWNER_PILOT === 'true' ||
       pending.length !== 1 || pending[0] !== history.at(-1) || pending[0].remote !== '' ||
       last !== connector ||
       createHash('sha256').update(sql.replaceAll('\r\n', '\n')).digest('hex') !== expected) {

@@ -26,13 +26,14 @@ export function environment(env) {
     if ((name === 'AREX_CONCURRENCY' || name.startsWith('AREX_DATA')) &&
         Number.isSafeInteger(value) && value > 0) result[name] = String(value)
   }
-  if (env.AREX_GOOGLE_CONNECTOR_ENABLED === 'true' &&
+  if (env.AREX_GOOGLE_CONNECTOR_ENABLED === 'false' && env.AREX_GOOGLE_OWNER_PILOT === 'true' &&
       env.GOOGLE_REDIRECT_URI === googleCallback &&
       env.GOOGLE_PROJECT_NUMBER === '1019604073392' &&
       typeof env.GOOGLE_CLIENT_ID === 'string' &&
       env.GOOGLE_CLIENT_ID.startsWith(env.GOOGLE_PROJECT_NUMBER + '-') &&
       googleBindings.every(name => typeof env[name] === 'string' && env[name].trim())) {
-    result.AREX_GOOGLE_CONNECTOR_ENABLED = 'true'
+    result.AREX_GOOGLE_CONNECTOR_ENABLED = 'false'
+    result.AREX_GOOGLE_OWNER_PILOT = 'true'
     for (const name of googleBindings) result[name] = env[name]
   }
   return result

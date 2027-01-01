@@ -35,6 +35,12 @@ function check() {
       secrets.some(entry => Object.hasOwn(config.vars, entry.name))) return false
   const flag = bindings.get('AREX_GOOGLE_CONNECTOR_ENABLED')
   if (flag && (flag.type !== 'plain_text' || flag.text !== 'false')) return false
+  if (config.vars.AREX_GOOGLE_OWNER_PILOT === 'true') {
+    if (flag?.text !== 'false' || bindings.get('AREX_GOOGLE_OWNER_PILOT')?.text !== 'true') return false
+    for (const name of ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_PICKER_API_KEY', 'AREX_CONNECTOR_ENCRYPTION_KEYS']) {
+      if (bindings.get(name)?.type !== 'secret_text' || !secrets.some(entry => entry.name === name)) return false
+    }
+  }
   console.log('Metadatos y bindings verificados. Worker activo al 100 %')
   console.log(id)
   return true

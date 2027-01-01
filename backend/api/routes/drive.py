@@ -73,6 +73,8 @@ def context(request: Request, principal=Depends(scope)):
     config = provider.settings()
     if not config:
         raise StorageError("Google Drive aún no está configurado. Contacta con Administración.", 503)
+    if not links.allowed((user["id"], company), config):
+        raise StorageError("Google Drive no está disponible para esta cuenta.", 403)
     if request.method != "GET" and (request.headers.get("origin") != config.origin
                                     or request.headers.get("x-requested-with") != "XMLHttpRequest"):
         raise StorageError("Abre Drive desde el sitio autorizado de AREX.", 403)

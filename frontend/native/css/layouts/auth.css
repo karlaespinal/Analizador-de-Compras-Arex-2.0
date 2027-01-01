@@ -30,3 +30,19 @@
 @media (max-width: 900px) { .auth-page { grid-template-columns: minmax(0, .88fr) minmax(400px, 1.12fr); } .auth-story { padding-right: 36px; padding-left: 36px; } .auth-story h1 { font-size: clamp(2.142857rem, var(--arex-font-fluid-4), 3.214286rem); } }
 @media (max-width: 700px) { .auth-page { display: block; } .auth-story { min-height: 220px; padding: 22px 24px; } .auth-story-content { margin: 28px 0 16px; padding: 0; } .auth-story h1 { margin: 12px 0 7px; font-size: clamp(1.785714rem, var(--arex-font-fluid-7), 2.428571rem); } .auth-story-content > p { max-width: 400px; font-size: 0.785714rem; } .auth-story-footer { font-size: 0.642857rem; } .auth-decoration--two { top: 25%; right: 7%; width: 75px; height: 75px; } .auth-form-side { min-height: calc(100vh - 220px); padding: 24px 18px 22px; } .auth-form-card { padding: 26px 23px 19px; } }
 @media (max-width: 420px) { .auth-story { padding-right: 20px; padding-left: 20px; } .auth-form-card { padding-right: 19px; padding-left: 19px; } }
+.auth-story .auth-story-content { padding:clamp(28px,6vh,78px) 0; }
+.auth-story .auth-story-content h1 { font-size:clamp(2rem,3.5vw,3.6rem); text-wrap:balance; }
+.auth-story .auth-story-content > p { max-width:33rem; line-height:1.6; }
+.auth-story .auth-story-footer a { color:#d4ddff; text-underline-offset:.24em; }
+.auth-external { margin-top:2rem; max-width:31rem; padding-top:1.3rem; border-top:1px solid #aebaff44; }
+.auth-external strong { display:flex; flex-wrap:wrap; gap:.55rem; align-items:center; font-size:.9rem; }
+.auth-external small { border-radius:1rem; background:#b4c5ff20; color:#dde5ff; padding:.25rem .6rem; font-size:.67rem; font-weight:600; }
+.auth-external p { margin:.65rem 0 0; color:#d3def5; font-size:.82rem; line-height:1.55; }
+@media (max-width:700px) {
+  .auth-story .auth-story-content { padding:0; margin:1rem 0; }
+  .auth-story .auth-story-content h1 { font-size:clamp(1.5rem,6vw,2rem); }
+  .auth-external { margin-top:.9rem; padding-top:.8rem; }
+  .auth-external p { font-size:.76rem; margin-top:.4rem; }
+  .auth-story .auth-story-footer { font-size:.76rem; }
+  .auth-page .auth-form-side { min-height:auto; }
+}

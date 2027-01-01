@@ -1,0 +1,85 @@
+<section id="alcance">
+  <h2>Quién trata tus datos</h2>
+  <p>AREX Intelligence es el nombre comercial con el que <strong>Luis Alfredo Espinal Pichardo</strong> presta servicios tecnológicos desde Santo Domingo, República Dominicana. Puedes consultar su <a href="#contacto">identificación y canales de contacto</a> al final de esta página.</p>
+  <p>Esta política explica cómo usamos la información para analizar ventas, compras e inventarios, generar proyecciones, guardar fuentes y conectar servicios externos. Google Drive y Google Sheets solo están disponibles para una cuenta autorizada en un piloto privado.</p>
+  <p>Cuando una organización aporta datos de sus clientes, empleados, proveedores u otras personas, esa organización determina qué información incorpora y para qué está autorizada a utilizarla. Si tus datos provienen de una empresa usuaria, también puedes dirigirte a ella. La distribución de responsabilidades depende del tratamiento, del acuerdo aplicable y de la ley.</p>
+</section>
+<section id="datos">
+  <h2>Qué información recibimos</h2>
+  <ul>
+    <li><strong>Cuenta.</strong> Nombre, correo, nombre de la empresa, país y nombre comercial opcional. Supabase Auth gestiona las credenciales, la confirmación del correo y la recuperación del acceso. AREX recibe identificadores de usuario, datos de sesión y el estado de la cuenta.</li>
+    <li><strong>Empresa.</strong> Perfil, membresía, rol, permisos, preferencias de apariencia y configuración de los módulos. El acceso ordinario se limita a una empresa activa por usuario.</li>
+    <li><strong>Fuentes y resultados.</strong> Los archivos aportados, sus nombres, hojas, encabezados, valores, tipos de datos, filtros, asignaciones de columnas y transformaciones. Pueden incluir datos personales si están presentes en las fuentes.</li>
+    <li><strong>Integraciones.</strong> Parámetros de conexión, credenciales necesarias, datos autorizados de tablas o documentos y metadatos de selección, versiones y actualizaciones.</li>
+    <li><strong>Interacciones.</strong> Consultas, instrucciones, mensajes, audio enviado al usar la voz, preferencias del asistente y contenido que decidas facilitar al solicitar soporte.</li>
+    <li><strong>Operación y seguridad.</strong> Identificadores de solicitud, fechas, operaciones, estados de respuesta, tiempos, eventos de acceso, cambios y constancias de aceptación. Los servicios de red pueden procesar la dirección IP y datos técnicos del navegador al atender una solicitud.</li>
+  </ul>
+  <p>Limita los archivos a las columnas necesarias. Evita incorporar datos sensibles, datos de menores o información confidencial de terceros si no tienes habilitación y medidas apropiadas.</p>
+</section>
+<section id="finalidades">
+  <h2>Para qué usamos la información</h2>
+  <p>Usamos la información de cuenta para prestar el servicio, validar el acceso y administrar perfiles, empresas y permisos. Los datos empresariales permiten revisar y limpiar tablas, relacionar fuentes, preparar reportes, calcular indicadores y generar estimaciones de demanda, inventario y compras.</p>
+  <p>El tratamiento también permite guardar las versiones que elijas, aplicar cuotas, recuperar configuraciones, atender incidencias, investigar errores o abusos y proteger el servicio. El uso de una integración opcional exige configurarla o autorizarla por separado.</p>
+  <p>Sin los datos necesarios para autenticarte o sin acceso a una fuente no podremos prestar la función correspondiente. El permiso de acceso a un archivo no sustituye la autorización para tratar los datos personales que contiene.</p>
+</section>
+<section id="archivos">
+  <h2>Archivos, bases de datos y Mi Espacio</h2>
+  <p>Al cargar un Excel o CSV, el servidor recibe el contenido para leer hojas o separadores, interpretar encabezados y preparar una vista previa. Datos Lineal, En vivo, Proyectado y Dashboard pueden utilizar la tabla resultante. La consulta de una base externa requiere una conexión autorizada y puede implicar leer su catálogo, columnas y registros seleccionados.</p>
+  <p><strong>Trabajar temporalmente</strong> permite analizar una tabla sin guardarla como archivo de biblioteca. Usar otras funciones puede generar resultados o proyectos con conservación propia.</p>
+  <p><strong>Guardar en Mi Espacio</strong> crea una copia independiente de la tabla y sus metadatos. En las modalidades que lo permiten, también puedes elegir conservar el archivo original. El sistema registra versiones y contabiliza el espacio utilizado y reservado contra la cuota de la empresa. Las tablas y los archivos pueden almacenarse en Cloudflare R2 privado.</p>
+  <p>La biblioteca mantiene referencias a fuentes activas para volver a abrir una versión guardada. Los proyectos de Consolidación, modelos publicados, cálculos y configuraciones guardadas en otros módulos pueden seguir disponibles por separado.</p>
+</section>
+<section id="google">
+  <h2>Google Drive y Google Sheets</h2>
+  <p>Desde <strong>Configuraciones → Integraciones</strong> puedes iniciar la autorización de Google. Inicias sesión en Google y decides si concedes acceso. Tu contraseña de Google se introduce en Google. Puedes cancelar el proceso.</p>
+  <ol>
+    <li><strong>Conectar.</strong> AREX solicita únicamente <code>drive.file</code>. El permiso de Google admite crear, modificar y eliminar archivos autorizados. Esta versión de AREX solo consulta y lee los originales. No implementa operaciones para editar, borrar ni compartir tus archivos de Google.</li>
+    <li><strong>Seleccionar.</strong> Google Picker permite elegir un documento. AREX comprueba de nuevo el acceso, el tipo, el tamaño cuando está disponible y la versión. Puede leer el nombre, el identificador, las hojas y el contenido elegido de Excel, CSV o Sheets. En Sheets solicita valores calculados y admite selección de hoja y rango. No solicita una lista general de tu unidad.</li>
+    <li><strong>Trabajar o vincular.</strong> La importación temporal procesa los datos en el servidor. Al vincular, AREX guarda una referencia que puede incluir el identificador y nombre del archivo, hoja, rango, encabezados, versión, transformaciones, asignaciones y vista de indicadores. Algunas transformaciones pueden contener valores que introduzcas.</li>
+    <li><strong>Actualizar.</strong> Al pedir una actualización manual se consulta la versión y, si procede, se vuelve a leer la fuente. Si cambian los encabezados o falla la operación, revisa la advertencia antes de utilizar el resultado anterior. Un vínculo no garantiza que el original siga accesible.</li>
+    <li><strong>Almacenamiento.</strong> El piloto permite trabajar temporalmente o conservar un vínculo. Mi Espacio no admite guardar copias permanentes de las tablas importadas desde Google ni de sus resultados identificados como derivados.</li>
+  </ol>
+  <p>AREX asocia la conexión con tu usuario y empresa, y puede recibir el identificador de cuenta de Drive y el nombre visible. El servidor cifra las credenciales persistentes de Google y renueva el acceso cuando procede. El navegador recibe un token temporal para Picker. El secreto del cliente y la credencial de renovación se mantienen en el servidor.</p>
+</section>
+<section id="desconexion">
+  <h2>Cómo retirar el acceso a Google</h2>
+  <p><strong>Desvincular</strong> retira una referencia y su historial asociado. Para retirar el permiso de la cuenta, usa <strong>Configuraciones → Integraciones → Desconectar</strong>. AREX solicita la revocación a Google y, cuando la confirma o el token ya es inválido, elimina la conexión local, sus credenciales y sus vínculos asociados.</p>
+  <p>Si Google no confirma la operación, revisa la conexión y vuelve a intentarlo. También puedes <a href="https://myaccount.google.com/connections" rel="noreferrer">retirar el permiso directamente en Google</a>. La revocación puede afectar a otras autorizaciones de esa cuenta en el mismo proyecto de Google. Retirar el permiso en Google puede dejar una referencia caducada en AREX.</p>
+  <p>La desconexión no elimina las sesiones que ya estén abiertas, las exportaciones que hayas realizado ni los registros de auditoría. Limpia las sesiones desde AREX y gestiona las exportaciones donde las hayas guardado. Puedes <a href="#derechos">solicitar la eliminación de información</a>. Los originales permanecen en Google.</p>
+</section>
+<section id="ia">
+  <h2>Inteligencia artificial y uso limitado</h2>
+  <p>El asistente permite configurar Google Gemini, OpenAI y Anthropic Claude con claves personales y elegir, cuando corresponda, un proveedor de respaldo. Estas claves se mantienen temporalmente en memoria del servicio asociadas al usuario. Puedes retirarlas desde Configuraciones. Cerrar una pestaña no equivale a retirar una clave.</p>
+  <p>Según la tarea, el proveedor puede recibir tu mensaje, historial reciente, nombres de columnas, criterios, resultados de herramientas y otros datos de contexto habilitados. El uso de voz puede enviar audio a un proveedor compatible para transcribirlo. Si se activa un proveedor alternativo, también podría recibir la solicitud. Revisa las capacidades autorizadas y las políticas del proveedor antes de utilizarlo.</p>
+  <p>El contexto de datos del asistente bloquea las fuentes identificadas como procedentes de Google y sus derivados marcados. La incorporación directa a Consolidación también está restringida. No pegues ni dictes contenido protegido en mensajes. Un archivo exportado y vuelto a importar como archivo independiente puede perder su identificación de origen.</p>
+  <p>AREX limita el uso de los datos recibidos de las API de Google a las funciones de usuario autorizadas. No los utiliza para publicidad, venta de datos, evaluaciones crediticias ni entrenamiento o mejora de modelos generalizados de inteligencia artificial. La restricción incluye datos derivados. El acceso humano y las transferencias de estos datos deben limitarse a los supuestos permitidos y contar con la autorización que corresponda.</p>
+  <p>El uso y la transferencia de información recibida de las API de Google se limitarán a las finalidades descritas y se ajustarán a la <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noreferrer">política de datos de usuario de las API de Google</a>, incluidos los <a href="https://developers.google.com/workspace/workspace-api-user-data-developer-policy" rel="noreferrer">requisitos de uso limitado de Google Workspace</a>.</p>
+</section>
+<section id="infraestructura">
+  <h2>Proveedores y seguridad</h2>
+  <p>Supabase interviene en autenticación y base de datos. Cloudflare presta servicios de red, ejecución de la aplicación y almacenamiento privado. Google participa al autorizar, seleccionar o consultar archivos. Las funciones de IA usan los proveedores elegidos. La interfaz principal puede solicitar recursos de terceros, como el SDK de Supabase y fuentes tipográficas.</p>
+  <p>Estos proveedores pueden procesar información fuera de República Dominicana. Para consultar los destinatarios y el tratamiento de tus datos o solicitar su eliminación, escribe a <a href="mailto:privacidad@arexanalytics.com">privacidad@arexanalytics.com</a>.</p>
+  <p>AREX comprueba la sesión, la pertenencia a la empresa y los permisos, y aplica controles por fila en tablas protegidas. Las tablas que contienen credenciales de Google se reservan al servidor. Ningún sistema garantiza seguridad absoluta. Si detectas actividad extraña, cierra las sesiones a tu alcance, cambia las credenciales afectadas y solicita asistencia.</p>
+  <p>El navegador puede conservar datos de sesión, la empresa activa y preferencias de interfaz. El retorno de Google emplea una cookie temporal para comprobar que la autorización corresponde al proceso iniciado. Borrar datos del navegador puede exigir un nuevo inicio de sesión y no elimina los registros del servidor.</p>
+</section>
+<section id="conservacion">
+  <h2>Conservación y eliminación</h2>
+  <ul>
+    <li><strong>Sesiones de datos.</strong> Puedes limpiarlas desde la aplicación. La memoria de tablas temporales tiene un límite predeterminado de 30 minutos de inactividad, configurable. Puede liberarse antes por capacidad o reinicio. Las operaciones en curso pueden retrasar la limpieza.</li>
+    <li><strong>Conexiones.</strong> El servicio de tablas relacionadas mantiene conexiones SQL temporales con vencimiento renovable de 15 minutos. Un intento de autorización Google caduca en cinco minutos. Su caducidad no garantiza la eliminación física inmediata del registro.</li>
+    <li><strong>Vínculos de Google.</strong> Se conservan mientras estén registrados, incluso si el acceso necesita renovación. El historial de sincronización se limita a los 50 eventos más recientes por vínculo. La auditoría de operaciones se conserva por separado.</li>
+    <li><strong>Biblioteca.</strong> Mover una fuente a la papelera permite recuperarla durante el plazo configurado, inicialmente siete días. El borrado definitivo y la liberación de espacio dependen de la eliminación efectiva de las versiones y objetos asociados.</li>
+    <li><strong>Cuenta, proyectos y respaldos.</strong> El cierre de sesión no borra el perfil, las constancias, los proyectos ni las copias independientes. Los datos sujetos a obligaciones legales pueden quedar bloqueados durante el plazo que corresponda. No se ha fijado un plazo uniforme de eliminación para registros de seguridad, auditorías y respaldos. Puedes consultar la conservación aplicable a tu cuenta. Una eliminación en el sistema activo puede no reflejarse de inmediato en los respaldos.</li>
+  </ul>
+</section>
+<section id="derechos">
+  <h2>Tus derechos y solicitudes</h2>
+  <p>Puedes solicitar acceso a tus datos y conocer su origen, uso y destinatarios, pedir rectificación o actualización, formular oposición, retirar autorizaciones y solicitar bloqueo, cancelación o supresión cuando proceda. En República Dominicana pueden ser relevantes la Ley 172-13 y la acción de hábeas data.</p>
+  <ol>
+    <li>Identifica el dato, la cuenta o empresa relacionada y el derecho que quieres ejercer. Si corresponde, señala la corrección que solicitas.</li>
+    <li>Utiliza el <a href="#contacto">canal de privacidad</a>. No envíes contraseñas, claves de API, bases de datos completas ni copias de documentos de identidad por correo ordinario.</li>
+    <li>Será necesario verificar tu identidad y, si actúas por otra persona o empresa, tu representación. Una solicitud puede requerir la intervención de la organización que aportó los datos.</li>
+    <li>La respuesta debe ajustarse a los plazos, excepciones y vías de reclamación aplicables. La eliminación puede estar limitada por obligaciones legales o derechos de terceros. El canal de soporte no sustituye las vías administrativas o judiciales disponibles.</li>
+  </ol>
+  <p>Publicaremos aquí la fecha y versión de las actualizaciones y comunicaremos los cambios relevantes. Si corresponde solicitar una nueva autorización, lo haremos por separado.</p>
+</section>

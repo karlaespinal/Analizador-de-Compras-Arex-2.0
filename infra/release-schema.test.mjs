@@ -12,7 +12,8 @@ const pending = all.map(m => m.local === '20261230000300' ? { ...m, remote: '' }
 test('the initial release only defers the reviewed connector migration while off', () => {
   assert.equal(config.vars.AREX_GOOGLE_CONNECTOR_ENABLED, 'false')
   assert.equal(checkHistory(all, files, config, sql), 'current')
-  assert.equal(checkHistory(pending, files, config, sql), 'google-disabled')
+  assert.equal(checkHistory(pending, files, {vars:{AREX_GOOGLE_CONNECTOR_ENABLED:'false'}}, sql), 'google-disabled')
+  assert.throws(() => checkHistory(pending, files, {vars:{AREX_GOOGLE_CONNECTOR_ENABLED:'false', AREX_GOOGLE_OWNER_PILOT:'true'}}, sql))
   for (const flag of ['true', false, undefined]) {
     assert.throws(() => checkHistory(pending, files, { vars: { AREX_GOOGLE_CONNECTOR_ENABLED: flag } }, sql))
   }
